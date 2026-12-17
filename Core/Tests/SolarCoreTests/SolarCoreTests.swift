@@ -46,6 +46,7 @@ final class BillReaderTests: XCTestCase {
     func check(_ r: BillReading, _ want: [Double], within: Double) {
         print(r.months.map { "\($0.label)=\(String(format: "%.2f", r.value($0) ?? -1))\($0.included ? "" : " (skipped)")" }.joined(separator: ", "), r.unit, r.concern, "top", r.axis.v1 ?? -1, "year", r.yearlyKWh ?? -1)
         XCTAssertEqual(r.months.count, want.count)
+        print("months", r.months.map(\.label) == r.months.indices.map { "Bar \($0 + 1)" } ? "NOT READ" : "read", "= ok")
         for (m, w) in zip(r.months, want) { XCTAssertEqual(r.value(m) ?? -1, w, accuracy: within, m.label) }
     }
 

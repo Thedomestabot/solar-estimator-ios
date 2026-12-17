@@ -162,6 +162,17 @@ public enum BillReader {
                 words += more
             }
         }
+        // And at the month names
+        let named = words.filter { w in w.cy > chart.y0 && Interpreter.months.contains { w.text.lowercased().hasPrefix($0.lowercased()) } }
+        if named.count * 2 < chart.bars.count {
+            let tall = max(50, chart.pitch * 1.6)
+            let strip = CGRect(x: Double(chart.left) - chart.pitch - box.minX, y: chart.y0 + 3 - box.minY, width: Double(chart.right - chart.left) + chart.pitch * 2, height: tall).integral.intersection(full)
+            if strip.width > 20, strip.height > 8 {
+                let more = try pass(strip, min(6, 3600 / strip.width))
+                words.removeAll { $0.cy > chart.y0 + 3 && $0.cy < chart.y0 + 3 + tall }
+                words += more
+            }
+        }
         return words
     }
 }

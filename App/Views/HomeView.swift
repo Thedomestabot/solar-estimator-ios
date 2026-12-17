@@ -30,7 +30,10 @@ struct HomeView: View {
     @State private var session = Session()
     @Query(sort: \SavedQuote.date, order: .reverse) private var quotes: [SavedQuote]
     @Environment(\.modelContext) private var store
-    @State private var scanning = false, choosingFile = false, typing = false, busy = false
+    @State private var scanning = false
+    @State private var choosingFile = false
+    @State private var typing = false
+    @State private var busy = false
     @State private var photo: PhotosPickerItem?
     @State private var problem: String?
 
