@@ -28,7 +28,7 @@ struct SystemView: View {
 
                 VStack(spacing: 18) {
                     slider("Price per kWh", session.project.pricePerKWh.money3, $session.project.pricePerKWh, 0.10...0.80, 0.005)
-                    slider("Offset", "\(Int(session.project.offsetPercent))%", Binding(get: { session.project.offsetPercent }, set: { session.project.offsetPercent = $0; session.project.systemSizeOverride = nil }), 100...200, 1)
+                    slider("Offset", "\(Int(session.project.offsetPercent))%", Binding(get: { session.project.offsetPercent }, set: { session.project.offsetPercent = $0; session.project.systemSizeOverride = nil; session.project.systemSizeBasis = nil }), 100...200, 1)
                 }
                 .card()
 
@@ -69,15 +69,15 @@ struct SystemView: View {
         .bottomBar { Button("See pricing") { session.path.append(.pricing) }.buttonStyle(MainButton()).disabled(e.systemKw <= 0) }
         .alert("System size (kW)", isPresented: $editingSize) {
             TextField("kW", text: $sizeText).keyboardType(.decimalPad)
-            Button("Set") { if let v = Double(sizeText), v > 0 { session.project.systemSizeOverride = v } }
-            Button("Use suggested") { session.project.systemSizeOverride = nil }
+            Button("Set") { if let v = Double(sizeText), v > 0 { session.project.systemSizeOverride = v; session.project.systemSizeBasis = Estimate(session.project).totalYearlyKWh } }
+            Button("Use suggested") { session.project.systemSizeOverride = nil; session.project.systemSizeBasis = nil }
             Button("Cancel", role: .cancel) {}
         }
     }
 
     private func nodeCard(_ e: Estimate) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            Stepper(value: $session.project.nodes.animation(), in: 0...4) {
+            Stepper(value: Binding(get: { e.nodes }, set: { session.project.nodes = $0; session.project.nodesEnabled = true }).animation(), in: 0...4) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(e.nodes == 0 ? "No data node" : "\(e.nodes) data node\(e.nodes == 1 ? "" : "s")")
                     Text("Cash and loan only").font(.subheadline).foregroundStyle(Theme.soft)

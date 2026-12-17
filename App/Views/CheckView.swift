@@ -17,6 +17,7 @@ struct CheckView: View {
             if let r = reading {
                 VStack(alignment: .leading, spacing: 16) {
                     message(r.wrappedValue)
+                    if r.wrappedValue.monthsUnread { Label("The months weren’t readable. Type one, like Nov, and the rest fill in.", systemImage: "calendar").foregroundStyle(.orange) }
                     graph(r)
                     scale(r)
                     list(r)
@@ -26,7 +27,7 @@ struct CheckView: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .background(Theme.ground).navigationTitle("Check the numbers")
-        .toolbar { ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("Done") { editing = nil } } }
+        .toolbar { ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("Done") { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) } } }
         .sensoryFeedback(.selection, trigger: tick)
         .bottomBar {
             let yearly = session.reading?.yearlyKWh
@@ -35,7 +36,7 @@ struct CheckView: View {
                 Button("Calculate") {
                     guard let yearly, let r = session.reading else { return }
                     session.project.yearlyKWh = yearly
-                    session.project.systemSizeOverride = nil
+                    session.project.systemSizeOverride = nil; session.project.systemSizeBasis = nil
                     session.project.months = r.usageMonths
                     session.project.usageNote = r.included.compactMap { m in r.value(m).map { "\(m.label): \($0.places(2))" } }.joined(separator: ", ")
                     session.path.append(.system)
@@ -89,7 +90,8 @@ struct CheckView: View {
             if let i = selected, r.wrappedValue.months.indices.contains(i) {
                 let m = r.wrappedValue.months[i]
                 HStack(alignment: .firstTextBaseline) {
-                    Text(m.label).foregroundStyle(Theme.soft); Spacer()
+                    MonthField(label: m.label) { r.wrappedValue.nameMonth(at: i, $0) }.frame(maxWidth: 150)
+                    Spacer()
                     Text(r.wrappedValue.value(m)?.places(2) ?? "–").font(.title2.bold()).monospacedDigit().contentTransition(.numericText())
                     Text(r.wrappedValue.unit == .daily ? "kWh/day" : "kWh").foregroundStyle(Theme.soft)
                 }
@@ -124,7 +126,7 @@ struct CheckView: View {
                         Image(systemName: m.included ? "checkmark.circle.fill" : "circle").font(.title3).foregroundStyle(m.included ? Theme.green : Theme.soft).frame(width: 32, height: 48)
                     }
                     .accessibilityLabel(m.included ? "Leave out \(m.label)" : "Include \(m.label)")
-                    Text(m.label).strikethrough(!m.included).foregroundStyle(m.included ? .white : Theme.soft)
+                    MonthField(label: m.label, dim: !m.included) { r.wrappedValue.nameMonth(at: i, $0) }
                     Spacer()
                     TextField("0", value: Binding(get: { (r.wrappedValue.value(m) ?? 0).rounded(to: 2) }, set: { v in
                         if abs(v - (r.wrappedValue.value(m) ?? 0)) > 0.005 { r.wrappedValue.months[i].exact = max(0, v) }
@@ -135,6 +137,30 @@ struct CheckView: View {
             }
         }
         .background(Theme.card, in: .rect(cornerRadius: 20)).clipShape(.rect(cornerRadius: 20))
+    }
+}
+
+/// A bar's month. Accepts "nov", "Nov 24" or "11/24" when editing ends.
+struct MonthField: View {
+    let label: String
+    var dim = false
+    let commit: (String) -> Bool
+    @State private var text = ""
+    @FocusState private var focused: Bool
+    var body: some View {
+        HStack(spacing: 5) {
+            TextField("Month", text: $text).focused($focused).submitLabel(.done).autocorrectionDisabled().textInputAutocapitalization(.words)
+                .strikethrough(dim && !focused).foregroundStyle(dim ? Theme.soft : .white).frame(minHeight: 44).fixedSize(horizontal: true, vertical: false)
+            Image(systemName: "pencil").font(.caption).foregroundStyle(Theme.sky).accessibilityHidden(true)
+        }
+        .contentShape(.rect).onTapGesture { focused = true }
+        .accessibilityLabel("Month for \(label)")
+        .onAppear { text = label }
+        .onChange(of: label) { _, new in if !focused { text = new } }
+        .onChange(of: focused) { _, now in
+            if now { if label.hasPrefix("Bar ") { text = "" } }
+            else { if text != label, !text.isEmpty { _ = commit(text) } ; Task { @MainActor in text = label } }
+        }
     }
 }
 

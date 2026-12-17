@@ -22,6 +22,33 @@ public struct BillReading: @unchecked Sendable {
     public var concern: Concern
 
     public func value(_ m: MonthUsage) -> Double? { m.exact ?? axis.value(at: m.y) }
+    public var monthsUnread: Bool { months.allSatisfy { $0.label.hasPrefix("Bar ") } }
+
+    /// Names one bar from typed text such as "nov", "Nov 24" or "11/24", then fills in every other bar around it.
+    @discardableResult
+    public mutating func nameMonth(at index: Int, _ text: String) -> Bool {
+        guard months.indices.contains(index), let typed = Self.parseMonth(text) else { return false }
+        let gaps = zip(months.dropFirst(), months).map { $0.x - $1.x }.filter { $0 > 0 }, pitch = median(gaps)
+        let year = typed.year ?? Int(months[index].label.suffix(4))
+        let start = typed.month + 12 * (year ?? 0), allIn = included.count == months.count, origin = months[index].x
+        for i in months.indices {
+            let slot = pitch > 0 ? Int(((months[i].x - origin) / pitch).rounded()) : i - index
+            let n = start + slot, m = ((n % 12) + 12) % 12
+            months[i].label = Interpreter.months[m] + (year == nil ? "" : " \((n - m) / 12)")
+        }
+        if allIn { BillReader.skipRepeat(&months, newestFirst: false) }
+        return true
+    }
+
+    static func parseMonth(_ text: String) -> (month: Int, year: Int?)? {
+        let t = text.lowercased(), letters = String(t.filter(\.isLetter))
+        let numbers = t.split { !($0.isASCII && $0.isNumber) }.compactMap { Int($0) }
+        func full(_ y: Int?) -> Int? { y.flatMap { (10..<100).contains($0) ? 2000 + $0 : (2000..<2100).contains($0) ? $0 : nil } }
+        if letters.count >= 3, let m = Interpreter.months.firstIndex(where: { letters.hasPrefix($0.lowercased()) }) { return (m, full(numbers.last)) }
+        guard letters.isEmpty, let m = numbers.first, (1...12).contains(m) else { return nil }
+        return (m - 1, numbers.count > 1 ? full(numbers.last) : nil)
+    }
+
     public var included: [MonthUsage] { months.filter(\.included) }
     public var usageMonths: [UsageMonth] {
         included.compactMap { m in value(m).map { UsageMonth(label: m.label, kWh: $0 * (unit == .daily ? Estimate.daysPerMonth : 1)) } }

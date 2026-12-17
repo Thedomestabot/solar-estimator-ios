@@ -22,7 +22,7 @@ jobs:
       - name: Build for iPhone
         run: |
           set -o pipefail
-          xcodebuild -project SolarEstimator.xcodeproj -scheme SolarEstimator -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO MARKETING_VERSION=1.3 CURRENT_PROJECT_VERSION=${{ github.run_number }} build > build.log 2>&1 || { grep -E "error:|warning: unre" build.log | sort -u | head -40; exit 1; }
+          xcodebuild -project SolarEstimator.xcodeproj -scheme SolarEstimator -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO MARKETING_VERSION=1.4 CURRENT_PROJECT_VERSION=${{ github.run_number }} build > build.log 2>&1 || { grep -E "error:|warning: unre" build.log | sort -u | head -40; exit 1; }
           mkdir Payload && cp -r build/Build/Products/Release-iphoneos/SolarEstimator.app Payload/
           zip -qry SolarEstimator.ipa Payload && ls -la SolarEstimator.ipa
       - uses: actions/upload-artifact@v4
@@ -35,7 +35,7 @@ jobs:
           xcrun simctl boot "$ID"; xcrun simctl bootstatus "$ID" -b > /dev/null
           xcrun simctl install "$ID" sim/Build/Products/Debug-iphonesimulator/SolarEstimator.app
           mkdir shots
-          for s in node loan pdf; do
+          for s in months loan node pdf; do
             xcrun simctl launch --terminate-running-process "$ID" com.thedomestabot.solarestimator -demo $s -showCommission YES; sleep 14
             xcrun simctl io "$ID" screenshot shots/$s.png
           done
@@ -51,4 +51,4 @@ jobs:
           cd out && git init -q -b builds && git add -A
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -qm "Build ${{ github.run_number }}"
           git push -qf "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}" builds
-          cd .. && gh release create "v1.3-${{ github.run_number }}" SolarEstimator.ipa --target "$GITHUB_SHA" --title "Solar Estimator 1.3 (${{ github.run_number }})" --notes "Unsigned IPA. Sign it with your Apple ID when installing."
+          cd .. && gh release create "v1.4-${{ github.run_number }}" SolarEstimator.ipa --target "$GITHUB_SHA" --title "Solar Estimator 1.4 (${{ github.run_number }})" --notes "Unsigned IPA. Sign it with your Apple ID when installing."

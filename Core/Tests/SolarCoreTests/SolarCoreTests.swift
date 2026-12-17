@@ -9,7 +9,7 @@ final class EstimateTests: XCTestCase {
         p.yearlyKWh = 10200; p.pricePerKWh = 0.38; p.offsetPercent = 120
         p.needsRoof = true; p.roofSquares = 25; p.roofType = .tile; p.needsMPU = true
         p.miscDollar = 500; p.miscPpw = 0.1; p.batteries = 2; p.yearsInHome = 12
-        p.systemSizeOverride = 8.82
+        p.systemSizeOverride = 8.82; p.prepaidPPA = false
         XCTAssertEqual(Estimate.suggestedSize(yearlyKWh: 10200, offsetPercent: 120), 8.82, accuracy: 0.011)
         let e = Estimate(p)
         for (got, want) in [(e.monthlyBill, 323.0), (e.yearlyBill, 3876), (e.systemKw, 8.82), (e.roofAdder, 18750), (e.batteryAdder, 24500), (e.totalAdders, 47250),
@@ -50,14 +50,14 @@ final class EstimateTests: XCTestCase {
     func testDataNode() {
         var p = Project(); p.yearlyKWh = 6858.98
         let before = Estimate(p), ppaBefore = Estimate(p, plan: .ppa)
-        p.nodes = 1
+        p.nodes = 1; p.prepaidPPA = false
         let e = Estimate(p, plan: .loan)
         XCTAssertEqual(e.nodeYearlyKWh, 4161, accuracy: 0.01)                   // 475 W all year
         XCTAssertEqual(e.totalYearlyKWh, 11019.98, accuracy: 0.01)
         XCTAssertEqual(e.systemKw, 7.95, accuracy: 0.011)
         XCTAssertEqual(e.monthlyBill, before.monthlyBill, accuracy: 0.001)      // still today's bill
         XCTAssertEqual(e.billWithNode, 11019.98 * 0.34 / 12, accuracy: 0.01)
-        XCTAssertEqual(e.totalAdders, 20000)
+        XCTAssertEqual(e.totalAdders, 22500)
         XCTAssertEqual(e.cashSavings, e.utilityTotal - e.totalCost + 400 * 300, accuracy: 0.01)
         p.nodeGuaranteeYears = 5
         XCTAssertEqual(Estimate(p).cashSavings, e.utilityTotal - e.totalCost + 400 * 60, accuracy: 0.01)
@@ -68,10 +68,43 @@ final class EstimateTests: XCTestCase {
         XCTAssertEqual(ppa.ppaMonthly, ppaBefore.ppaMonthly, accuracy: 0.001)
     }
 
+    func testPrepaidPPA() {
+        var p = Project(); p.yearlyKWh = 6858.98; p.nodes = 1
+        for plan in [Plan.cash, .loan] {
+            let e = Estimate(p, plan: plan)
+            XCTAssertEqual(e.totalCost, e.price * 0.7, accuracy: 0.01)
+            XCTAssertEqual(e.commission, (e.ppw - e.basePpw) * e.systemKw * 1000, accuracy: 0.01)
+            XCTAssertEqual(e.loans[1].monthlyPayment, Estimate.loanPayment(e.price * 0.7, apr: 9.99, years: 20), accuracy: 0.01)
+        }
+        p.subsidyCoversNode = false
+        let part = Estimate(p, plan: .loan)
+        XCTAssertEqual(part.subsidy, (part.price - 22500) * 0.3, accuracy: 0.01)
+        XCTAssertEqual(Estimate(p, plan: .ppa).subsidy, 0)
+        for apr in [6.99, 9.99, 12.99] { for k in [0.0, 1000, 2000] {
+            var q = Project(); q.yearlyKWh = 6858.98; q.nodes = 1; q.loanAPR = apr
+            q.selectedPpw = Estimate(q, plan: .loan).basePpw + k / 1000
+            let e = Estimate(q, plan: .loan)
+            print("cover = apr \(apr) perkW \(Int(k)) size \(e.systemKw) price \(Int(e.price)) pays \(Int(e.totalCost)) loan20 \(e.loans[1].monthlyPayment) left \(400 - e.loans[1].monthlyPayment)")
+        } }
+    }
+
+    func testNodeSwitch() {
+        var p = Project(); p.yearlyKWh = 6858.98
+        let home = Estimate(p, plan: .loan)
+        p.nodes = 1; p.nodesEnabled = false
+        let off = Estimate(p, plan: .loan)
+        XCTAssertEqual(off.systemKw, home.systemKw); XCTAssertEqual(off.totalCost, home.totalCost); XCTAssertEqual(off.nodeMonthlyIncome, 0)
+        // A typed size grows with the node and returns without it
+        p.systemSizeOverride = 5; p.systemSizeBasis = 6858.98; p.nodesEnabled = true
+        XCTAssertEqual(Estimate(p).systemKw, 5 * 11019.98 / 6858.98, accuracy: 0.01)
+        p.nodesEnabled = false
+        XCTAssertEqual(Estimate(p).systemKw, 5, accuracy: 0.001)
+    }
+
     func testOpensOldQuotes() throws {
         let old = #"{"yearlyKWh":6000,"usageNote":"","pricePerKWh":0.4,"offsetPercent":110,"needsRoof":false,"roofSquares":25,"roofType":"comp","needsMPU":true,"miscDollar":0,"miscPpw":0,"batteries":1,"yearsInHome":20}"#
         let p = try JSONDecoder().decode(Project.self, from: Data(old.utf8))
-        XCTAssertEqual(p.pricePerKWh, 0.4); XCTAssertEqual(p.batteries, 1); XCTAssertEqual(p.nodes, 0); XCTAssertEqual(p.nodeIncome, 400)
+        XCTAssertEqual(p.pricePerKWh, 0.4); XCTAssertEqual(p.batteries, 1); XCTAssertEqual(p.nodes, 0); XCTAssertEqual(p.nodeIncome, 400); XCTAssertFalse(p.prepaidPPA); XCTAssertEqual(p.nodePrice, 22500)
         XCTAssertEqual(try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(p)), p)
     }
 
@@ -109,6 +142,19 @@ final class BillReaderTests: XCTestCase {
         print("table =", table.map { "\($0.label) \($0.kWh)" }.joined(separator: ", "))
         XCTAssertEqual(table.map { String($0.label.prefix(3)) }, ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"])
         XCTAssertEqual(table.reduce(0) { $0 + $1.kWh }, Int(r.yearlyKWh!.rounded()))
+    }
+    func testTypingOneMonthFillsTheRest() throws {
+        var r = try BillReader.read(image("bill.jpg"))
+        let names = r.months.map(\.label)
+        for i in r.months.indices { r.months[i].label = "Bar \(i + 1)"; r.months[i].included = true }
+        XCTAssertTrue(r.monthsUnread)
+        XCTAssertFalse(r.nameMonth(at: 3, "xyz"))
+        XCTAssertTrue(r.nameMonth(at: 3, "nov"))
+        XCTAssertEqual(r.months.map(\.label), names.map { String($0.prefix(3)) })
+        XCTAssertEqual(r.included.count, 12); XCTAssertFalse(r.months[12].included)
+        for text in ["Nov 24", "november 2024", "11/24"] { XCTAssertTrue(r.nameMonth(at: 3, text)); XCTAssertEqual(r.months.map(\.label), names, text) }
+        r.nameMonth(at: 0, "Jul")                       // a correction keeps the year
+        XCTAssertEqual(r.months[0].label, "Jul 2024"); XCTAssertEqual(r.months[12].label, "Jul 2025")
     }
     func testTiltedPhoto() throws { check(try BillReader.read(image("tilted.jpg")), bill, within: 0.35) }
     func testPDF() throws { check(try BillReader.read(pdf: CGPDFDocument(url("scan.pdf") as CFURL)!), bill, within: 0.2) }

@@ -151,8 +151,10 @@ struct HomeView: View {
         guard let i = CommandLine.arguments.firstIndex(of: "-demo"), CommandLine.arguments.count > i + 1 else { return }
         let name = CommandLine.arguments[i + 1]
         guard name != "home", let r = try? await Task.detached(operation: { try BillReader.read(SampleBill.image()) }).value else { return }
-        session.start(r)
-        if name == "check" { return }
+        var shown = r
+        if name == "months" { for i in shown.months.indices { shown.months[i].label = "Bar \(i + 1)" } }
+        session.start(shown)
+        if name == "check" || name == "months" { return }
         session.project.yearlyKWh = r.yearlyKWh ?? 0
         session.project.months = r.usageMonths
         if name == "node" || name == "loan" || name == "pdf" { session.project.nodes = 1 }

@@ -19,8 +19,9 @@ struct PricingView: View {
             VStack(spacing: 16) {
                 Picker("Plan", selection: $plan) { ForEach(Plan.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented)
                 PlanSummary(e: e, project: session.project, plan: plan, term: term)
+                if plan != .ppa { dealCard(e) }
                 if plan == .loan { loanCard(e) }
-                if plan == .ppa && session.project.nodes > 0 { Label("The data node is left out. It is for cash and loan only.", systemImage: "info.circle").font(.subheadline).foregroundStyle(Theme.soft).frame(maxWidth: .infinity, alignment: .leading) }
+                if plan == .ppa && session.project.activeNodes > 0 { Label("The data node is left out. It is for cash and loan only.", systemImage: "info.circle").font(.subheadline).foregroundStyle(Theme.soft).frame(maxWidth: .infinity, alignment: .leading) }
                 PlanDetails(e: e, plan: plan, term: term).card(0)
 
                 VStack(spacing: 16) {
@@ -65,6 +66,32 @@ struct PricingView: View {
     }
 
     private func row(_ a: String, _ b: String) -> some View { HStack { Text(a); Spacer(); Text(b).fontWeight(.semibold).monospacedDigit() } }
+
+    private func dealCard(_ e: Estimate) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Toggle(isOn: Binding(get: { e.nodes > 0 }, set: { on in
+                if on && session.project.nodes == 0 { session.project.nodes = 1 }
+                session.project.nodesEnabled = on
+            }).animation()) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(e.nodes > 1 ? "\(e.nodes) data nodes" : "Data node")
+                    Text("\(session.project.nodePrice.wholeMoney) each, \(session.project.nodeIncome.wholeMoney) a month income").font(.subheadline).foregroundStyle(Theme.soft)
+                }
+            }
+            Divider().overlay(Theme.line)
+            Toggle(isOn: $session.project.prepaidPPA.animation()) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Prepaid PPA, 30% off")
+                    Text(e.subsidy > 0 ? "Takes \(e.subsidy.money) off \(e.price.money)" : "Subsidizes the system cost").font(.subheadline).foregroundStyle(Theme.soft)
+                }
+            }
+            if e.subsidy > 0 && e.nodes > 0 {
+                Divider().overlay(Theme.line)
+                Toggle("30% also covers the node", isOn: $session.project.subsidyCoversNode.animation())
+            }
+        }
+        .tint(Theme.green).card()
+    }
 
     private func loanCard(_ e: Estimate) -> some View {
         let low = Estimate.loanPayment(e.totalCost, apr: Estimate.aprRange.lowerBound, years: e.loans[term].years)
@@ -139,10 +166,11 @@ extension Estimate {
     func details(_ plan: Plan, _ term: Int) -> [(String, String)] {
         var size = [("System size", "\(systemKw.places(2)) kW")]
         if nodes > 0 { size.append(("Data node usage", "\(Int((nodeYearlyKWh / 12).rounded()).formatted()) kWh/mo")) }
+        let cost = subsidy > 0 ? [("System price", price.money), ("Prepaid PPA subsidy, 30%", "-\(subsidy.money)"), ("Cost after subsidy", totalCost.money)] : [("Total cost", totalCost.money)]
         let years = "Savings over \(years) year\(years == 1 ? "" : "s")"
         switch plan {
-        case .cash: return size + [("Total cost", totalCost.money), ("Price per kWh", cashPricePerKWh.money), ("Pays back in", roiText), (years, cashSavings.money)]
-        case .loan: return size + [("Total cost", totalCost.money), ("Loan term", "\(Int(loans[term].years)) years"), (years, loans[term].totalSavings.money)]
+        case .cash: return size + cost + [("Price per kWh", cashPricePerKWh.money), ("Pays back in", roiText), (years, cashSavings.money)]
+        case .loan: return size + cost + [(years, loans[term].totalSavings.money)]
         case .ppa: return size + [("Rate", "$\(ppaRate.formatted())/kWh"), ("Savings", "\(ppaSavingsPercent.places(2))%"), ("Year 5 utility bill", "\(utilityMonthlyYear5.money)/mo"), ("Year 5 PPA", "\(ppaMonthlyYear5.money)/mo"), (years, ppaTotalSavings.money)]
         }
     }
@@ -229,7 +257,7 @@ struct QuotePage: View {
     var body: some View {
         let cost = e.monthly(plan, term), net = e.net(plan, term), diff = e.monthlyBill - net
         let node = e.nodes == 0 ? [] : [("\(project.nodeIncomeWord.capitalized) data node income", "\(e.nodeMonthlyIncome.money)/mo"), (net >= 0 ? "Left to pay" : "Left over", "\(abs(net).money)/mo")]
-        let rate = plan == .loan ? [("Interest rate", "\(project.loanAPR.places(2))%")] : []
+        let rate = plan == .loan ? [("Loan", "\(Int(e.loans[term].years)) years at \(project.loanAPR.places(2))%")] : []
         VStack(alignment: .leading, spacing: e.nodes > 0 ? 18 : 24) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Solar estimate").font(.system(size: 34, weight: .bold))
@@ -243,14 +271,14 @@ struct QuotePage: View {
             lines([("Yearly usage", "\(Int(project.yearlyKWh.rounded()).formatted()) kWh"), ("Price per kWh", project.pricePerKWh.money3), ("Offset", "\(Int(project.offsetPercent))%")])
             lines(e.details(plan, term) + rate)
             Spacer()
-            Text("Assumes the utility rate rises 8% a year\(plan == .ppa ? " and the PPA rate 3.59% a year" : "").\(plan == .loan ? " Loan rates run from 6.99% to 12.99% with excellent credit and depend on lender approval." : "")\(e.nodes > 0 ? " \(project.nodeIncomeNote) Node power use is an estimate and changes with workload." : "") Not a lending offer. Estimates only. No liability for decisions.").font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text("Assumes the utility rate rises 8% a year\(plan == .ppa ? " and the PPA rate 3.59% a year" : "").\(plan == .loan ? " Loan rates run from 6.99% to 12.99% with excellent credit and depend on lender approval." : "")\(e.subsidy > 0 ? " The 30% subsidy requires approval and a signed prepaid PPA." : "")\(e.nodes > 0 ? " \(project.nodeIncomeNote) Node power use is an estimate and changes with workload." : "") Not a lending offer. Estimates only. No liability for decisions.").font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .font(.system(size: 14)).foregroundStyle(.black).padding(54).frame(width: 612, height: 792, alignment: .topLeading).background(.white).environment(\.colorScheme, .light)
     }
     private func lines(_ a: [(String, String)]) -> some View {
         VStack(spacing: 0) {
             ForEach(Array(a.enumerated()), id: \.offset) { _, d in
-                HStack { Text(d.0); Spacer(); Text(d.1).fontWeight(.semibold) }.padding(.vertical, 6)
+                HStack { Text(d.0); Spacer(); Text(d.1).fontWeight(.semibold) }.padding(.vertical, 5)
                 Rectangle().fill(Color(white: 0.85)).frame(height: 1)
             }
         }

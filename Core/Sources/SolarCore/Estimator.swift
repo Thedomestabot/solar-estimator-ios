@@ -44,6 +44,7 @@ public struct Project: Codable, Equatable, Sendable {
     public var pricePerKWh = 0.34
     public var offsetPercent = 100.0
     public var systemSizeOverride: Double?
+    public var systemSizeBasis: Double? // yearly kWh when the size was typed
     public var needsRoof = false
     public var roofSquares = 25.0
     public var roofType = RoofType.comp
@@ -56,16 +57,20 @@ public struct Project: Codable, Equatable, Sendable {
     public var yearsInHome = 25
     public var nodes = 0
     public var nodeLoad = NodeLoad.ai
-    public var nodePrice = 20000.0
+    public var nodesEnabled = true      // switched on the pricing screen, keeps the count
+    public var nodePrice = 22500.0
     public var nodeIncome = 400.0       // per node, per month
     public var nodeGuarantor = ""       // company behind the guarantee
     public var nodeGuaranteeYears: Int? // nil until entered
     public var loanAPR = 9.99
+    public var prepaidPPA = true        // cash and loan: takes 30% off the price
+    public var subsidyCoversNode = true
     public var ppaStep: Int?            // index into Estimate.ppaCard
     public init() {}
 
     /// The guaranteed minimum per node. Anything entered above it is an estimate.
     public static let guaranteedNodeIncome = 400.0
+    public var activeNodes: Int { nodesEnabled ? max(0, nodes) : 0 }
     public var nodeIncomeGuaranteed: Bool { nodeIncome <= Self.guaranteedNodeIncome }
 
     /// Quotes saved by earlier versions lack the newer fields.
@@ -83,7 +88,11 @@ public struct Project: Codable, Equatable, Sendable {
         yearsInHome = try get(.yearsInHome, d.yearsInHome)
         nodes = try get(.nodes, d.nodes); nodeLoad = try get(.nodeLoad, d.nodeLoad)
         nodePrice = try get(.nodePrice, d.nodePrice)
-        if nodes == 0 && nodePrice == 0 { nodePrice = d.nodePrice }     // version 1.1 had no price yet
+        if nodes == 0 && (nodePrice == 0 || nodePrice == 20000) { nodePrice = d.nodePrice }     // earlier default prices
+        nodesEnabled = try get(.nodesEnabled, true)
+        prepaidPPA = try get(.prepaidPPA, false)                        // older quotes keep the price they were saved with
+        subsidyCoversNode = try get(.subsidyCoversNode, true)
+        systemSizeBasis = try c.decodeIfPresent(Double.self, forKey: .systemSizeBasis)
         months = try get(.months, d.months); nodeIncome = try get(.nodeIncome, d.nodeIncome)
         nodeGuarantor = try get(.nodeGuarantor, d.nodeGuarantor)
         nodeGuaranteeYears = try c.decodeIfPresent(Int.self, forKey: .nodeGuaranteeYears)
@@ -100,6 +109,7 @@ public struct Estimate: Sendable {
     public static let aprRange = 6.99...12.99
     public static let loanYears = [15.0, 20.0]
     public static let mpuCost = 3500.0
+    public static let subsidyRate = 0.30
     /// The first four steps are the original rate card. The rest continue its slope and need the PPA provider's confirmation.
     public static let ppaCard: [(rate: Double, ppw: Double)] = [(0.211, 6.02), (0.25, 6.83), (0.29, 7.66), (0.33, 8.49), (0.37, 9.32), (0.41, 10.15), (0.45, 10.98)]
     public static let confirmedPpaSteps = 4
@@ -113,7 +123,8 @@ public struct Estimate: Sendable {
     public let commissionPerKw: Double
     public let ppaStep: Int
     public let roofAdder, mpuAdder, batteryAdder, itemizedAdders, totalAdders: Double
-    public let basePpw, ppw, totalCost, commission: Double
+    /// `price` is the full contract. `totalCost` is what the customer pays after any prepaid PPA subsidy.
+    public let basePpw, ppw, price, subsidy, totalCost, commission: Double
     public let years: Int
     public let utilityTotal, utilityMonthlyFinalYear: Double
     public let cashPricePerKWh, roiYears, cashSavings, cashAverageMonthlySavings, cashMonthlyCost: Double
@@ -135,7 +146,7 @@ public struct Estimate: Sendable {
 
     /// Without a plan, the result covers the whole system, as for cash.
     public init(_ p: Project, plan: Plan = .cash) {
-        nodes = plan.allowsNode ? max(0, p.nodes) : 0
+        nodes = plan.allowsNode ? p.activeNodes : 0
         nodeYearlyKWh = Double(nodes) * p.nodeLoad.yearlyKWh
         nodeAdder = Double(nodes) * p.nodePrice
         nodeMonthlyIncome = Double(nodes) * p.nodeIncome
@@ -146,8 +157,8 @@ public struct Estimate: Sendable {
         // Savings are measured against what the customer pays today, before any node
         yearlyBill = p.yearlyKWh * p.pricePerKWh
         monthlyBill = yearlyBill / 12
-        let sizedFor = p.yearlyKWh + Double(max(0, p.nodes)) * p.nodeLoad.yearlyKWh
-        // A size typed for a deal with nodes shrinks to the home's share when the plan leaves them out
+        let sizedFor = p.systemSizeBasis ?? p.yearlyKWh + Double(max(0, p.nodes)) * p.nodeLoad.yearlyKWh
+        // A typed size follows the usage when nodes are added or left out
         let typed = p.systemSizeOverride.map { sizedFor > 0 ? ($0 * yearly / sizedFor * 100).rounded() / 100 : $0 }
         systemKw = typed ?? Self.suggestedSize(yearlyKWh: yearly, offsetPercent: p.offsetPercent)
 
@@ -168,7 +179,10 @@ public struct Estimate: Sendable {
         let match = card[ppaStep]
         let startPpw = basePpw == 0 ? range.lowerBound : basePpw
         ppw = plan == .ppa ? match.ppw : min(range.upperBound, max(range.lowerBound, p.selectedPpw ?? startPpw))
-        totalCost = ppw * watts
+        price = ppw * watts
+        let covered = p.subsidyCoversNode ? price : max(0, price - nodeAdder)
+        subsidy = plan != .ppa && p.prepaidPPA ? covered * Self.subsidyRate : 0
+        totalCost = price - subsidy
         commission = (ppw - basePpw) * watts
         commissionPerKw = (ppw - basePpw) * 1000
 
