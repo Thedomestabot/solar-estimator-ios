@@ -145,7 +145,7 @@ struct PlanSummary: View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(abs(diff).money).font(.system(size: 54, weight: .bold)).monospacedDigit().foregroundStyle(diff >= 0 ? Theme.green : .orange).minimumScaleFactor(0.6).lineLimit(1)
-                Text(diff >= 0 ? "less each month than the current bill" : "more each month than the current bill").foregroundStyle(Theme.soft)
+                Text(diff >= 0 ? "less each month than the current bill\(e.nodes > 0 ? ", counting estimated node income" : "")" : "more each month than the current bill\(e.nodes > 0 ? ", counting estimated node income" : "")").foregroundStyle(Theme.soft)
             }
             VStack(spacing: 14) {
                 bar("Current bill", e.monthlyBill, most, Color(white: 0.6))
@@ -195,9 +195,9 @@ struct UsagePage: View {
                 ForEach(Array(months.enumerated()), id: \.offset) { _, m in
                     HStack(spacing: 14) {
                         Text(m.label).frame(width: 78, alignment: .leading)
-                        Rectangle().fill(Color(red: 0.12, green: 0.45, blue: 0.7)).frame(width: max(2, 310 * Double(m.kWh) / most), height: 16)
+                        Rectangle().fill(Color(red: 0.12, green: 0.45, blue: 0.7)).frame(width: max(2, 290 * Double(m.kWh) / most), height: 16)
                         Spacer(minLength: 0)
-                        Text("\(m.kWh.formatted()) kWh").fontWeight(.semibold).monospacedDigit()
+                        Text("\(m.kWh.formatted()) kWh").fontWeight(.semibold).monospacedDigit().fixedSize()
                     }
                     .frame(height: 35)
                     Rectangle().fill(Color(white: 0.85)).frame(height: 1)
@@ -227,13 +227,13 @@ struct QuotePage: View {
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(abs(diff).money).font(.system(size: 56, weight: .bold)).foregroundStyle(diff >= 0 ? Color(red: 0.03, green: 0.45, blue: 0.2) : Color(red: 0.65, green: 0.3, blue: 0))
-                Text(diff >= 0 ? "less each month than the current bill" : "more each month than the current bill")
+                Text(diff >= 0 ? "less each month than the current bill\(e.nodes > 0 ? ", counting estimated node income" : "")" : "more each month than the current bill\(e.nodes > 0 ? ", counting estimated node income" : "")")
             }
             lines([("Current bill", "\(e.monthlyBill.money)/mo"), (plan == .cash ? "Cash cost spread over \(e.years) years" : "\(plan.rawValue) payment", "\(cost.money)/mo")] + node)
             lines([("Yearly usage", "\(Int(project.yearlyKWh.rounded()).formatted()) kWh"), ("Price per kWh", project.pricePerKWh.money3), ("Offset", "\(Int(project.offsetPercent))%")])
             lines(e.details(plan, term) + rate)
             Spacer()
-            Text("Assumes the utility rate rises 8% a year\(plan == .ppa ? " and the PPA rate 3.59% a year" : "").\(plan == .loan ? " Loan rates run from 6.99% to 12.99% with excellent credit and depend on lender approval." : "")\(e.nodes > 0 ? " Data node income and power use are estimates, change with workload, and are not guaranteed." : "") Not a lending offer. Estimates only. No liability for decisions.").font(.system(size: 10)).foregroundStyle(.secondary)
+            Text("Assumes the utility rate rises 8% a year\(plan == .ppa ? " and the PPA rate 3.59% a year" : "").\(plan == .loan ? " Loan rates run from 6.99% to 12.99% with excellent credit and depend on lender approval." : "")\(e.nodes > 0 ? " Data node income and power use are estimates, change with workload, and are not guaranteed." : "") Not a lending offer. Estimates only. No liability for decisions.").font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .font(.system(size: 14)).foregroundStyle(.black).padding(54).frame(width: 612, height: 792, alignment: .topLeading).background(.white).environment(\.colorScheme, .light)
     }
