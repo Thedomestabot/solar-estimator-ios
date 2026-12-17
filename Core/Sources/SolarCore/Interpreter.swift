@@ -78,7 +78,9 @@ enum Interpreter {
         }
         if let t = used.min(by: { $0.y < $1.y }) {
             let z = v0
-            let slope = used.reduce(0) { $0 + ($1.v - z) * (y0 - $1.y) } / used.reduce(0) { $0 + pow(y0 - $1.y, 2) }
+            var num = 0.0, den = 0.0
+            for u in used { let h: Double = y0 - u.y; num += (u.v - z) * h; den += h * h }
+            let slope: Double = num / den
             let byTop = (t.v - v0) / (y0 - t.y)
             k = abs(byTop / slope - 1) < 0.03 ? byTop : slope
         }
@@ -92,7 +94,12 @@ enum Interpreter {
         if let v = firstNumber(after: #"(?:this|current)\s*(?:year|month|period)\D{0,12}(\d[\d,]*\.\d+)"#, in: text) { pins.append((n - 1, v)) }
         let above = (0..<n).compactMap { i -> (i: Int, v: Double)? in
             let b = c.bars[i]
-            return words.first { $0.number != nil && $0.cx > Double(b.x0) - 6 && $0.cx < Double(b.x1) + 6 && $0.y1 < b.edge + 3 && $0.y1 > b.edge - max(16, $0.h * 1.6) }.map { (i, $0.number!) }
+            let a = Double(b.x0) - 6, z = Double(b.x1) + 6
+            for w in words {
+                guard let v = w.number, w.cx > a, w.cx < z, w.y1 < b.edge + 3 else { continue }
+                if w.y1 > b.edge - max(16, w.h * 1.6) { return (i: i, v: v) }
+            }
+            return nil
         }
         if Double(above.count) >= Double(n) * 0.6 { for a in above where !pins.contains(where: { $0.i == a.i }) { pins.append(a) } }
         var printed = false
@@ -102,7 +109,11 @@ enum Interpreter {
         }
         if used.count < 2 && !printed, let p = pins.first(where: { p in p.i == tallest && labels.contains { abs($0.number! - p.v) <= 0.5 } }) { k = p.v / height(p.i); printed = true }
         let good = k.map { k in pins.filter { abs($0.v - v0 - k * height($0.i)) <= max(k * 2.5, 0.035 * $0.v) } } ?? []
-        if !good.isEmpty && v0 == 0 { k = good.reduce(0) { $0 + $1.v * height($1.i) } / good.reduce(0) { $0 + pow(height($1.i), 2) } }
+        if !good.isEmpty && v0 == 0 {
+            var num = 0.0, den = 0.0
+            for g in good { let h = height(g.i); num += g.v * h; den += h * h }
+            k = num / den
+        }
         for g in good { c.bars[g.i].printed = g.v }
 
         let highTick = c.ticks.last.flatMap { $0 <= topY + 3 ? $0 : nil }
@@ -118,7 +129,8 @@ enum Interpreter {
     }
 
     private static func nameMonths(_ c: inout Chart, _ words: [Word]) -> Bool {
-        let below = words.filter { $0.cy > c.y0 && $0.cy < c.y0 + max(70, Double(c.maxH) * 0.6) && $0.cx > Double(c.left) - c.pitch && $0.cx < Double(c.right) + c.pitch }
+        let low: Double = c.y0 + max(70, Double(c.maxH) * 0.6), a = Double(c.left) - c.pitch, z = Double(c.right) + c.pitch, base = c.y0
+        let below = words.filter { w -> Bool in w.cy > base && w.cy < low && w.cx > a && w.cx < z }
         var found: [(slot: Int, m: Int?, y: Int?)] = []
         for b in c.bars {
             var m: Int?, y: Int?

@@ -64,7 +64,12 @@ enum ChartDetector {
             }
         }
         let d = ink.d
-        let rows = (12..<(H - 1)).map { (w: weight[$0 - 1] + weight[$0] + weight[$0 + 1], y: $0) }.filter { $0.w > 250 }.sorted { $0.w > $1.w }
+        var rows: [(w: Int, y: Int)] = []
+        for y in 12..<(H - 1) {
+            let w: Int = weight[y - 1] + weight[y] + weight[y + 1]
+            if w > 250 { rows.append((w: w, y: y)) }
+        }
+        rows.sort { $0.w > $1.w }
         var used: [Int] = [], res: [Chart] = []
         for (_, y) in rows {
             if used.count > 45 { break }
@@ -100,7 +105,11 @@ enum ChartDetector {
             segs = segs.flatMap { g -> [(Int, Int)] in
                 let w = Double(width(g)), k = Int((w / Double(mw)).rounded())
                 if k < 2 || w < 1.7 * Double(mw) { return [g] }
-                return (0..<k).map { i in (g.0 + Int((Double(i) * w / Double(k)).rounded()), g.0 + Int((Double(i + 1) * w / Double(k)).rounded()) - 1) }
+                let part: Double = w / Double(k)
+                return (0..<k).map { i -> (Int, Int) in
+                    let a = g.0 + Int((Double(i) * part).rounded()), b = g.0 + Int((Double(i + 1) * part).rounded()) - 1
+                    return (a, b)
+                }
             }
             var bars: [Bar] = segs.compactMap { g in
                 let w = Double(width(g))
@@ -108,7 +117,8 @@ enum ChartDetector {
                 let t = top[g.0...g.1].filter { $0 < none }.sorted()
                 guard !t.isEmpty else { return nil }
                 let need = Double(t.count) * 0.2
-                let pick = t.first { v in Double(t.reduce(0) { $0 + ($1 >= v && $1 <= v + 2 ? 1 : 0) }) >= need } ?? t[t.count - 1]
+                var pick = t[t.count - 1]
+                for v in t where Double(t.filter { $0 >= v && $0 <= v + 2 }.count) >= need { pick = v; break }
                 return Bar(x0: g.0, x1: g.1, top: pick)
             }
             if bars.count < 3 { continue }
@@ -128,10 +138,16 @@ enum ChartDetector {
             let reg = Double(even) / Double(gaps.count)
             let hs = bars.map { y - $0.top + 1 }, maxH = hs.max()!, minH = hs.min()!
             if maxH < 15 || Double(maxH) < Double(mw) * 0.8 { continue }
-            let area = zip(bars, hs).reduce(0) { $0 + $1.1 * ($1.0.x1 - $1.0.x0 + 1) }
-            let levels = Set(hs.map { Int((Double($0) / max(2, Double(maxH) * 0.02)).rounded()) }).count
-            let flat = Double(maxH - minH) < max(3, Double(maxH) * 0.04) ? 0.12 : 1
-            let score = Double(min(bars.count, 14)) * (0.15 + reg * reg) * log2(Double(area)) * flat * min(1, 0.3 + Double(levels) / Double(bars.count))
+            var area = 0, steps = Set<Int>()
+            let step: Double = max(2, Double(maxH) * 0.02)
+            for (i, b) in bars.enumerated() {
+                area += hs[i] * (b.x1 - b.x0 + 1)
+                steps.insert(Int((Double(hs[i]) / step).rounded()))
+            }
+            let flat: Double = Double(maxH - minH) < max(3, Double(maxH) * 0.04) ? 0.12 : 1
+            let variety: Double = min(1, 0.3 + Double(steps.count) / Double(bars.count))
+            let size: Double = Double(min(bars.count, 14)) * log2(Double(area))
+            let score: Double = size * (0.15 + reg * reg) * flat * variety
             res.append(Chart(score: score, base: y, bars: bars, pitch: pitch, maxH: maxH, barWidth: mw, threshold: thr))
         }
         return res.sorted { $0.score > $1.score }
@@ -175,18 +191,24 @@ enum ChartDetector {
         }
         if pts.count >= 4 {
             var sl: [Double] = []
-            for i in pts.indices { for j in pts.indices where pts[j].0 - pts[i].0 > Double(R - L) * 0.3 { sl.append((pts[j].1 - pts[i].1) / (pts[j].0 - pts[i].0)) } }
-            c.slope = median(sl.map { $0 })
+            for a in pts {
+                for b in pts {
+                    let dx: Double = b.0 - a.0
+                    if dx > Double(R - L) * 0.3 { sl.append((b.1 - a.1) / dx) }
+                }
+            }
+            c.slope = median(sl)
         }
 
         var stroke: [Double] = []
         for i in c.bars.indices {
             let b = c.bars[i], w = Double(b.x1 - b.x0 + 1)
             let a = Int((Double(b.x0) + w * 0.22).rounded()), z = Int((Double(b.x1) - w * 0.22).rounded())
-            let p = (b.top - 4..<b.top + 12).map { prof(a, z, $0) }
+            let p: [Double] = ((b.top - 4)..<(b.top + 12)).map { prof(a, z, $0) }
             let pk = max(1, p[3..<9].max()!)
             let r = p.firstIndex { $0 >= pk * 0.88 } ?? 4
-            let before = p[max(0, r - 3)..<r].reduce(0) { $0 + ($1 > pk * 0.05 ? $1 : 0) } / pk
+            var before = 0.0
+            for q in max(0, r - 3)..<r where p[q] > pk * 0.05 { before += p[q] / pk }
             c.bars[i].edge = Double(b.top - 4 + r) - before
             if base - b.top > 14 {
                 let q = median(Array(p.suffix(4)))
@@ -202,7 +224,8 @@ enum ChartDetector {
         let ax = centroid(gapCols, base - 5, base + 3)
         if ax.peak > 25 { c.y0 = ax.y } else {
             let b = c.bars.min { $0.top < $1.top }!, pk = max(1, prof(b.x0 + 2, b.x1 - 2, base - 3))
-            let s = (base - 2...base + 2).reduce(0.0) { $0 + min(1, prof(b.x0 + 2, b.x1 - 2, $1) / pk) }
+            var s = 0.0
+            for y in (base - 2)...(base + 2) { s += min(1, prof(b.x0 + 2, b.x1 - 2, y) / pk) }
             c.y0 = Double(base - 2) + s - half
         }
         let firstX = Double(L + c.bars[0].x1 + 1) / 2
@@ -220,8 +243,12 @@ enum ChartDetector {
             for k in 0..<(Int(c.pitch * 3) + 30) {
                 let x = start + side * k
                 if x < 6 || x >= W - 6 || tall + 2 >= base - 3 { break }
-                let m = Double(base - 3 - (tall + 2))
-                func cover(_ x: Int) -> Double { Double((tall + 2..<base - 3).reduce(0) { $0 + (d[$1 * W + x] > c.threshold ? 1 : 0) }) / m }
+                let m = Double(base - 3 - (tall + 2)), limit = c.threshold
+                func cover(_ x: Int) -> Double {
+                    var n = 0
+                    for y in (tall + 2)..<(base - 3) where d[y * W + x] > limit { n += 1 }
+                    return Double(n) / m
+                }
                 if cover(x) < 0.85 { continue }
                 var e = x
                 while e > 6 && e < W - 6 && cover(e + side) >= 0.5 { e += side }
@@ -244,7 +271,9 @@ enum ChartDetector {
         if ticks.isEmpty && gapCols.count > 6 {
             var s = -1
             for y in from..<max(from, base - 5) {
-                let v = Double(gapCols.reduce(0) { $0 + (d[y * W + $1] > 9 ? 1 : 0) }) > Double(gapCols.count) * 0.8
+                var n = 0
+                for x in gapCols where d[y * W + x] > 9 { n += 1 }
+                let v = Double(n) > Double(gapCols.count) * 0.8
                 if v && s < 0 { s = y }
                 if !v && s >= 0 { if y - s <= 5 { ticks.append(centroid(gapCols, s - 1, y).y) }; s = -1 }
             }
@@ -256,7 +285,11 @@ enum ChartDetector {
                 for n in 1...10 {
                     let g = (c.y0 - t) / Double(n)
                     if g < 8 { break }
-                    let ok = ticks.filter { let r = (c.y0 - $0) / g; return r.rounded() > 0 && abs(r - r.rounded()) * g < max(1.3, g * 0.03) }
+                    let zero = c.y0
+                    let ok = ticks.filter { q -> Bool in
+                        let r: Double = (zero - q) / g
+                        return r.rounded() > 0 && abs(r - r.rounded()) * g < max(1.3, g * 0.03)
+                    }
                     guard let far = ok.map({ ((c.y0 - $0) / g).rounded() }).max() else { continue }
                     let sc = Double(ok.count) - 0.35 * (far - Double(ok.count))
                     if sc > bestScore { best = ok; bestScore = sc }
