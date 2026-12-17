@@ -153,7 +153,7 @@ struct PlanSummary: View {
                     bar("Estimated node income", e.nodeMonthlyIncome, most, Theme.sky)
                     Divider().overlay(Theme.line)
                     HStack { Text(net >= 0 ? "Left to pay" : "Left over").fontWeight(.semibold); Spacer(); Text("\(abs(net).money)/mo").fontWeight(.bold).monospacedDigit() }
-                    Text("Node income is an estimate and not guaranteed.").font(.subheadline).foregroundStyle(Theme.soft)
+                    Text("Node income is an estimate and not guaranteed.").font(.subheadline).foregroundStyle(Theme.soft).frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
             .card()
