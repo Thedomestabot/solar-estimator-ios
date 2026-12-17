@@ -154,7 +154,8 @@ struct HomeView: View {
         session.start(r)
         if name == "check" { return }
         session.project.yearlyKWh = r.yearlyKWh ?? 0
-        session.path = name == "system" ? [.check, .system] : [.check, .system, .pricing]
+        if name == "node" || name == "loan" { session.project.nodes = 1 }
+        session.path = name == "system" || name == "node" ? [.check, .system] : [.check, .system, .pricing]
     }
 }
 

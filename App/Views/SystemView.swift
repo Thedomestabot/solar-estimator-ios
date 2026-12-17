@@ -24,7 +24,7 @@ struct SystemView: View {
                     Spacer()
                     VStack(alignment: .trailing) { Text("Current bill").font(.subheadline).foregroundStyle(Theme.soft); Text("\(e.monthlyBill.money)/mo").font(.title3.bold()).monospacedDigit() }
                 }
-                Text("\(Int(session.project.yearlyKWh.rounded()).formatted()) kWh a year, \(Int(e.monthlyKWh.rounded()).formatted()) a month").foregroundStyle(Theme.soft).frame(maxWidth: .infinity, alignment: .leading)
+                Text("\(Int(e.totalYearlyKWh.rounded()).formatted()) kWh a year, \(Int(e.monthlyKWh.rounded()).formatted()) a month\(e.nodes > 0 ? ", with the data node\(e.nodes == 1 ? "" : "s")" : "")").foregroundStyle(Theme.soft).frame(maxWidth: .infinity, alignment: .leading)
 
                 VStack(spacing: 18) {
                     slider("Price per kWh", session.project.pricePerKWh.money3, $session.project.pricePerKWh, 0.10...0.80, 0.005)
@@ -45,6 +45,8 @@ struct SystemView: View {
                 }
                 .tint(Theme.green).card()
 
+                nodeCard(e)
+
                 DisclosureGroup("Other adders", isExpanded: $showMore) {
                     VStack(spacing: 14) {
                         amount("Dollar adder", $session.project.miscDollar)
@@ -61,6 +63,7 @@ struct SystemView: View {
             }
             .padding(20).animation(.snappy, value: e.systemKw)
         }
+        .defaultScrollAnchor(CommandLine.arguments.contains("node") ? .bottom : .top)
         .scrollDismissesKeyboard(.interactively)
         .background(Theme.ground).navigationTitle("Your system")
         .bottomBar { Button("See pricing") { session.path.append(.pricing) }.buttonStyle(MainButton()).disabled(e.systemKw <= 0) }
@@ -71,6 +74,35 @@ struct SystemView: View {
             Button("Cancel", role: .cancel) {}
         }
     }
+
+    private func nodeCard(_ e: Estimate) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Stepper(value: $session.project.nodes.animation(), in: 0...4) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(e.nodes == 0 ? "No data node" : "\(e.nodes) data node\(e.nodes == 1 ? "" : "s")")
+                    Text("Cash and loan only").font(.subheadline).foregroundStyle(Theme.soft)
+                }
+            }
+            if e.nodes > 0 {
+                Picker("Node load", selection: $session.project.nodeLoad) { ForEach(NodeLoad.allCases, id: \.self) { Text($0.name).tag($0) } }.pickerStyle(.segmented)
+                Text("\(session.project.nodeLoad.range). Uses the middle, running nonstop.").font(.subheadline).foregroundStyle(Theme.soft)
+                Divider().overlay(Theme.line)
+                amount("Price per node", $session.project.nodePrice)
+                amount("Income per node, monthly", $session.project.nodeIncome)
+                Divider().overlay(Theme.line)
+                line("Node usage", "+\(Int((e.nodeYearlyKWh / 12).rounded()).formatted()) kWh/mo")
+                line("Utility bill without solar", "\(e.monthlyBill.money) → \(e.billWithNode.money)")
+                DisclosureGroup("Power and circuit") {
+                    Text("At 120 V, an AI workload draws about 3.5 to 4.8 A and the 700 W allowance about 6.2 A. Check the actual circuit load. The 700 W figure is a planning allowance: 300 W GPU, 230 W CPU and 70 W for the rest, at 90% power supply efficiency. The 1,000 W power supply rating is its capacity, not expected use.")
+                        .font(.subheadline).foregroundStyle(Theme.soft).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
+                }
+                .tint(.white)
+                if session.project.nodePrice == 0 { Label("Enter what you charge for a node. It is $0 in this quote.", systemImage: "exclamationmark.triangle.fill").font(.subheadline).foregroundStyle(.orange) }
+            }
+        }
+        .card()
+    }
+    private func line(_ a: String, _ b: String) -> some View { HStack { Text(a); Spacer(); Text(b).fontWeight(.semibold).monospacedDigit() } }
 
     private func slider(_ name: String, _ value: String, _ v: Binding<Double>, _ range: ClosedRange<Double>, _ step: Double) -> some View {
         VStack(spacing: 6) {

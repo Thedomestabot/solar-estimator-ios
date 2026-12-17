@@ -6,6 +6,28 @@ public enum RoofType: String, Codable, CaseIterable, Sendable {
     public var costPerSquare: Double { self == .comp ? 550 : 750 }
 }
 
+public enum Plan: String, CaseIterable, Identifiable, Codable, Sendable {
+    case cash = "Cash", loan = "Loan", ppa = "PPA"
+    public var id: Self { self }
+    /// Data nodes are sold with cash and loan deals only.
+    public var allowsNode: Bool { self != .ppa }
+}
+
+/// Power a data node draws around the clock. Watts are the middle of each range on the spec sheet.
+public enum NodeLoad: String, CaseIterable, Codable, Sendable {
+    case idle, ai, allowance
+    public var watts: Double { switch self { case .idle: 105; case .ai: 475; case .allowance: 700 } }
+    public var name: String { switch self { case .idle: "Idle"; case .ai: "AI workload"; case .allowance: "Maximum" } }
+    public var range: String {
+        switch self {
+        case .idle: "80 to 130 W, about 58 to 94 kWh per 30 days"
+        case .ai: "400 to 550 W, about 288 to 396 kWh per 30 days"
+        case .allowance: "700 W planning allowance, 504 kWh per 30 days"
+        }
+    }
+    public var yearlyKWh: Double { watts * 8760 / 1000 }
+}
+
 /// Everything entered for one customer. Saved as is.
 public struct Project: Codable, Equatable, Sendable {
     public var yearlyKWh = 0.0
@@ -23,19 +45,54 @@ public struct Project: Codable, Equatable, Sendable {
     public var adderOverride: Double?
     public var selectedPpw: Double?
     public var yearsInHome = 25
+    public var nodes = 0
+    public var nodeLoad = NodeLoad.ai
+    public var nodePrice = 0.0
+    public var nodeIncome = 400.0       // per node, per month
+    public var loanAPR = 9.99
+    public var ppaStep: Int?            // index into Estimate.ppaCard
     public init() {}
+
+    /// Quotes saved by earlier versions lack the newer fields.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self), d = Project()
+        func get<T: Decodable>(_ k: CodingKeys, _ fallback: T) throws -> T { try c.decodeIfPresent(T.self, forKey: k) ?? fallback }
+        yearlyKWh = try get(.yearlyKWh, d.yearlyKWh); usageNote = try get(.usageNote, d.usageNote)
+        pricePerKWh = try get(.pricePerKWh, d.pricePerKWh); offsetPercent = try get(.offsetPercent, d.offsetPercent)
+        systemSizeOverride = try c.decodeIfPresent(Double.self, forKey: .systemSizeOverride)
+        needsRoof = try get(.needsRoof, d.needsRoof); roofSquares = try get(.roofSquares, d.roofSquares); roofType = try get(.roofType, d.roofType)
+        needsMPU = try get(.needsMPU, d.needsMPU); miscDollar = try get(.miscDollar, d.miscDollar); miscPpw = try get(.miscPpw, d.miscPpw)
+        batteries = try get(.batteries, d.batteries)
+        adderOverride = try c.decodeIfPresent(Double.self, forKey: .adderOverride)
+        selectedPpw = try c.decodeIfPresent(Double.self, forKey: .selectedPpw)
+        yearsInHome = try get(.yearsInHome, d.yearsInHome)
+        nodes = try get(.nodes, d.nodes); nodeLoad = try get(.nodeLoad, d.nodeLoad)
+        nodePrice = try get(.nodePrice, d.nodePrice); nodeIncome = try get(.nodeIncome, d.nodeIncome)
+        loanAPR = try get(.loanAPR, d.loanAPR)
+        ppaStep = try c.decodeIfPresent(Int.self, forKey: .ppaStep)
+    }
 }
 
 public struct LoanRow: Sendable { public let years, monthlyPayment, totalSavings, averageMonthlySavings: Double }
 
-/// Same formulas and constants as the Solar Estimator website.
+/// Started from the website's formulas. Loan terms, the longer PPA card and data nodes are the app's own.
 public struct Estimate: Sendable {
     public static let daysPerMonth = 30.417
-    public static let ppwRange = 4.5...9.0
+    public static let aprRange = 6.99...12.99
+    public static let loanYears = [15.0, 20.0]
     public static let mpuCost = 3500.0
-    static let rates: [(rate: Double, ppw: Double)] = [(0.33, 8.49), (0.29, 7.66), (0.25, 6.83), (0.211, 6.02)]
+    /// The first four steps are the original rate card. The rest continue its slope and need the PPA provider's confirmation.
+    public static let ppaCard: [(rate: Double, ppw: Double)] = [(0.211, 6.02), (0.25, 6.83), (0.29, 7.66), (0.33, 8.49), (0.37, 9.32), (0.41, 10.15), (0.45, 10.98)]
+    public static let confirmedPpaSteps = 4
 
     public let monthlyKWh, monthlyBill, yearlyBill, systemKw: Double
+    /// Usage the system is sized for, with any data nodes.
+    public let totalYearlyKWh: Double
+    public let nodes: Int
+    public let nodeYearlyKWh, nodeAdder, nodeMonthlyIncome, billWithNode: Double
+    public let ppwRange: ClosedRange<Double>
+    public let commissionPerKw: Double
+    public let ppaStep: Int
     public let roofAdder, mpuAdder, batteryAdder, itemizedAdders, totalAdders: Double
     public let basePpw, ppw, totalCost, commission: Double
     public let years: Int
@@ -52,25 +109,49 @@ public struct Estimate: Sendable {
         ((yearlyKWh / 365 / 3.8) * max(0, offsetPercent) / 100 * 100).rounded() / 100
     }
 
-    public init(_ p: Project) {
-        let yearly = p.yearlyKWh, offset = max(0, p.offsetPercent / 100)
+    public static func loanPayment(_ amount: Double, apr: Double, years: Double) -> Double {
+        let r = apr / 1200, n = years * 12
+        return r == 0 ? amount / n : amount * r / (1 - pow(1 + r, -n))
+    }
+
+    /// Without a plan, the result covers the whole system, as for cash.
+    public init(_ p: Project, plan: Plan = .cash) {
+        nodes = plan.allowsNode ? max(0, p.nodes) : 0
+        nodeYearlyKWh = Double(nodes) * p.nodeLoad.yearlyKWh
+        nodeAdder = Double(nodes) * p.nodePrice
+        nodeMonthlyIncome = Double(nodes) * p.nodeIncome
+        let yearly = p.yearlyKWh + nodeYearlyKWh, offset = max(0, p.offsetPercent / 100)
+        totalYearlyKWh = yearly
         monthlyKWh = yearly / 12
-        yearlyBill = yearly * p.pricePerKWh
+        billWithNode = yearly * p.pricePerKWh / 12
+        // Savings are measured against what the customer pays today, before any node
+        yearlyBill = p.yearlyKWh * p.pricePerKWh
         monthlyBill = yearlyBill / 12
-        systemKw = p.systemSizeOverride ?? Self.suggestedSize(yearlyKWh: yearly, offsetPercent: p.offsetPercent)
+        let sizedFor = p.yearlyKWh + Double(max(0, p.nodes)) * p.nodeLoad.yearlyKWh
+        // A size typed for a deal with nodes shrinks to the home's share when the plan leaves them out
+        let typed = p.systemSizeOverride.map { sizedFor > 0 ? ($0 * yearly / sizedFor * 100).rounded() / 100 : $0 }
+        systemKw = typed ?? Self.suggestedSize(yearlyKWh: yearly, offsetPercent: p.offsetPercent)
 
         roofAdder = p.needsRoof ? p.roofSquares * p.roofType.costPerSquare : 0
         mpuAdder = p.needsMPU ? Self.mpuCost : 0
         batteryAdder = Self.batteryCost(p.batteries)
-        itemizedAdders = roofAdder + mpuAdder + p.miscDollar + batteryAdder
+        itemizedAdders = roofAdder + mpuAdder + p.miscDollar + batteryAdder + nodeAdder
         totalAdders = p.adderOverride ?? itemizedAdders
 
-        let watts = systemKw * 1000, range = Self.ppwRange
-        basePpw = systemKw > 0 ? totalAdders / watts + 2.7 + p.miscPpw : 0
+        let watts = systemKw * 1000
+        let base = systemKw > 0 ? totalAdders / watts + 2.7 + p.miscPpw : 0
+        basePpw = base
+        let range = 4.5...max(9, base + 2)
+        ppwRange = range
+        // PPA: the chosen step sets both the customer's rate and the PPW. By default, the cheapest step that covers the base.
+        let card = Self.ppaCard
+        ppaStep = min(card.count - 1, max(0, p.ppaStep ?? card.firstIndex { $0.ppw >= base } ?? card.count - 1))
+        let match = card[ppaStep]
         let startPpw = basePpw == 0 ? range.lowerBound : basePpw
-        ppw = min(range.upperBound, max(range.lowerBound, p.selectedPpw ?? startPpw))
+        ppw = plan == .ppa ? match.ppw : min(range.upperBound, max(range.lowerBound, p.selectedPpw ?? startPpw))
         totalCost = ppw * watts
         commission = (ppw - basePpw) * watts
+        commissionPerKw = (ppw - basePpw) * 1000
 
         years = max(1, p.yearsInHome)
         let n = Double(years), months = n * 12, offsetKWh = yearly * offset
@@ -80,19 +161,18 @@ public struct Estimate: Sendable {
 
         cashPricePerKWh = offsetKWh > 0 ? (totalCost + batteryAdder * 0.5) / (offsetKWh * n) : 0
         roiYears = monthlyBill > 0 ? totalCost / (monthlyBill * 12) : 0
-        cashSavings = utilityTotal - totalCost
+        let income = nodeMonthlyIncome * months
+        cashSavings = utilityTotal - totalCost + income
         cashAverageMonthlySavings = cashSavings / months
         cashMonthlyCost = totalCost / months
 
-        let cost = totalCost, utility = utilityTotal
-        loans = [(30.5, 7.65), (20.5, 8.54), (10.5, 12.35)].map { term, factor in
-            let payment = cost / 1000 * factor
-            let savings = utility - payment * 12 * min(n, term)
+        let cost = totalCost, utility = utilityTotal, apr = p.loanAPR
+        loans = Self.loanYears.map { term in
+            let payment = Self.loanPayment(cost, apr: apr, years: term)
+            let savings = utility - payment * 12 * min(n, term) + income
             return LoanRow(years: term, monthlyPayment: payment, totalSavings: savings, averageMonthlySavings: savings / months)
         }
 
-        let chosen = ppw
-        let match = Self.rates.reduce(Self.rates[0]) { abs(chosen - $1.ppw) < abs(chosen - $0.ppw) ? $1 : $0 }
         ppaRate = match.rate
         ppaPpw = match.ppw
         ppaMonthly = offsetKWh * match.rate / 12
