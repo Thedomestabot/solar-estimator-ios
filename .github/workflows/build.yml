@@ -1,0 +1,42 @@
+name: Build IPA
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+concurrency:
+  group: build
+  cancel-in-progress: true
+jobs:
+  ipa:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test pricing and graph reading
+        working-directory: Core
+        run: swift test -c release 2>&1 | tee ../test.log | grep -E "error|failed|passed|=|Executed" ; exit ${PIPESTATUS[0]}
+      - name: Generate project
+        run: brew install xcodegen && xcodegen generate
+      - name: Build for iPhone
+        run: |
+          set -o pipefail
+          xcodebuild -project SolarEstimator.xcodeproj -scheme SolarEstimator -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO MARKETING_VERSION=1.0 CURRENT_PROJECT_VERSION=${{ github.run_number }} build > build.log 2>&1 || { grep -E "error:|warning: unre" build.log | sort -u | head -40; exit 1; }
+          mkdir Payload && cp -r build/Build/Products/Release-iphoneos/SolarEstimator.app Payload/
+          zip -qry SolarEstimator.ipa Payload && ls -la SolarEstimator.ipa
+      - uses: actions/upload-artifact@v4
+        with: { name: SolarEstimator-ipa, path: SolarEstimator.ipa }
+      - name: Screenshots
+        if: contains(github.event.head_commit.message, '[shots]') || github.event_name == 'workflow_dispatch'
+        run: |
+          xcodebuild -project SolarEstimator.xcodeproj -scheme SolarEstimator -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath sim CODE_SIGNING_ALLOWED=NO build > sim.log 2>&1 || { grep "error:" sim.log | sort -u; exit 1; }
+          ID=$(xcrun simctl list devices available | grep -E "iPhone 1[67] \(" | head -1 | grep -oE "[0-9A-F-]{36}")
+          xcrun simctl boot "$ID"; xcrun simctl bootstatus "$ID" -b > /dev/null
+          xcrun simctl install "$ID" sim/Build/Products/Debug-iphonesimulator/SolarEstimator.app
+          mkdir shots
+          for s in home check system quote pdf; do
+            xcrun simctl launch --terminate-running-process "$ID" com.thedomestabot.solarestimator -demo $s; sleep 14
+            xcrun simctl io "$ID" screenshot shots/$s.png
+          done
+      - uses: actions/upload-artifact@v4
+        if: contains(github.event.head_commit.message, '[shots]') || github.event_name == 'workflow_dispatch'
+        with: { name: screenshots, path: shots }
