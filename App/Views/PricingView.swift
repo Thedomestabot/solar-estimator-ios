@@ -81,13 +81,9 @@ struct PricingView: View {
             Divider().overlay(Theme.line)
             Toggle(isOn: $session.project.prepaidPPA.animation()) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Prepaid PPA, 30% off")
+                    Text(e.nodes > 0 ? "Prepaid PPA, 30% off solar and node" : "Prepaid PPA, 30% off")
                     Text(e.subsidy > 0 ? "Takes \(e.subsidy.money) off \(e.price.money)" : "Subsidizes the system cost").font(.subheadline).foregroundStyle(Theme.soft)
                 }
-            }
-            if e.subsidy > 0 && e.nodes > 0 {
-                Divider().overlay(Theme.line)
-                Toggle("30% also covers the node", isOn: $session.project.subsidyCoversNode.animation())
             }
         }
         .tint(Theme.green).card()
@@ -145,7 +141,7 @@ extension Project {
     var nodeIncomeWord: String { nodeIncomeGuaranteed ? "guaranteed" : "estimated" }
     var nodeIncomeNote: String {
         let name = nodeGuarantor.trimmingCharacters(in: .whitespaces), company = name.isEmpty ? "the node company" : name
-        let term = nodeGuaranteeYears.map { " for \($0) year\($0 == 1 ? "" : "s")" } ?? ""
+        let term = " for \(nodeGuaranteeYears) year\(nodeGuaranteeYears == 1 ? "" : "s")"
         let amount = min(nodeIncome, Self.guaranteedNodeIncome).wholeMoney
         return "\(amount) a month per node is guaranteed by \(company)\(term), under the node agreement." + (nodeIncomeGuaranteed ? "" : " Income above that is an estimate.")
     }

@@ -76,9 +76,7 @@ final class EstimateTests: XCTestCase {
             XCTAssertEqual(e.commission, (e.ppw - e.basePpw) * e.systemKw * 1000, accuracy: 0.01)
             XCTAssertEqual(e.loans[1].monthlyPayment, Estimate.loanPayment(e.price * 0.7, apr: 9.99, years: 20), accuracy: 0.01)
         }
-        p.subsidyCoversNode = false
-        let part = Estimate(p, plan: .loan)
-        XCTAssertEqual(part.subsidy, (part.price - 22500) * 0.3, accuracy: 0.01)
+        XCTAssertEqual(p.nodeGuaranteeYears, 30)
         XCTAssertEqual(Estimate(p, plan: .ppa).subsidy, 0)
         for apr in [6.99, 9.99, 12.99] { for k in [0.0, 1000, 2000] {
             var q = Project(); q.yearlyKWh = 6858.98; q.nodes = 1; q.loanAPR = apr
@@ -104,7 +102,7 @@ final class EstimateTests: XCTestCase {
     func testOpensOldQuotes() throws {
         let old = #"{"yearlyKWh":6000,"usageNote":"","pricePerKWh":0.4,"offsetPercent":110,"needsRoof":false,"roofSquares":25,"roofType":"comp","needsMPU":true,"miscDollar":0,"miscPpw":0,"batteries":1,"yearsInHome":20}"#
         let p = try JSONDecoder().decode(Project.self, from: Data(old.utf8))
-        XCTAssertEqual(p.pricePerKWh, 0.4); XCTAssertEqual(p.batteries, 1); XCTAssertEqual(p.nodes, 0); XCTAssertEqual(p.nodeIncome, 400); XCTAssertFalse(p.prepaidPPA); XCTAssertEqual(p.nodePrice, 22500)
+        XCTAssertEqual(p.pricePerKWh, 0.4); XCTAssertEqual(p.batteries, 1); XCTAssertEqual(p.nodes, 0); XCTAssertEqual(p.nodeIncome, 400); XCTAssertFalse(p.prepaidPPA); XCTAssertEqual(p.nodeGuaranteeYears, 30); XCTAssertEqual(p.nodePrice, 22500)
         XCTAssertEqual(try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(p)), p)
     }
 

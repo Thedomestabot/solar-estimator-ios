@@ -94,12 +94,10 @@ struct SystemView: View {
                 HStack {
                     Text("Guaranteed for"); Spacer()
                     Picker("Guaranteed for", selection: $session.project.nodeGuaranteeYears) {
-                        Text("Not entered").tag(Int?.none)
-                        ForEach(1...25, id: \.self) { Text("\($0) year\($0 == 1 ? "" : "s")").tag(Int?.some($0)) }
+                        ForEach(1...30, id: \.self) { Text("\($0) year\($0 == 1 ? "" : "s")").tag($0) }
                     }
                     .labelsHidden()
                 }
-                if session.project.nodeGuaranteeYears == nil { Label("Enter the length. Until then, long-term savings count the income for every year.", systemImage: "exclamationmark.triangle.fill").font(.subheadline).foregroundStyle(.orange) }
                 Divider().overlay(Theme.line)
                 line("Node usage", "+\(Int((e.nodeYearlyKWh / 12).rounded()).formatted()) kWh/mo")
                 line("Bill today", e.monthlyBill.money)

@@ -61,10 +61,9 @@ public struct Project: Codable, Equatable, Sendable {
     public var nodePrice = 22500.0
     public var nodeIncome = 400.0       // per node, per month
     public var nodeGuarantor = ""       // company behind the guarantee
-    public var nodeGuaranteeYears: Int? // nil until entered
+    public var nodeGuaranteeYears = 30
     public var loanAPR = 9.99
-    public var prepaidPPA = true        // cash and loan: takes 30% off the price
-    public var subsidyCoversNode = true
+    public var prepaidPPA = true        // cash and loan: takes 30% off the whole price, node included
     public var ppaStep: Int?            // index into Estimate.ppaCard
     public init() {}
 
@@ -91,11 +90,10 @@ public struct Project: Codable, Equatable, Sendable {
         if nodes == 0 && (nodePrice == 0 || nodePrice == 20000) { nodePrice = d.nodePrice }     // earlier default prices
         nodesEnabled = try get(.nodesEnabled, true)
         prepaidPPA = try get(.prepaidPPA, false)                        // older quotes keep the price they were saved with
-        subsidyCoversNode = try get(.subsidyCoversNode, true)
         systemSizeBasis = try c.decodeIfPresent(Double.self, forKey: .systemSizeBasis)
         months = try get(.months, d.months); nodeIncome = try get(.nodeIncome, d.nodeIncome)
         nodeGuarantor = try get(.nodeGuarantor, d.nodeGuarantor)
-        nodeGuaranteeYears = try c.decodeIfPresent(Int.self, forKey: .nodeGuaranteeYears)
+        nodeGuaranteeYears = try get(.nodeGuaranteeYears, d.nodeGuaranteeYears)
         loanAPR = try get(.loanAPR, d.loanAPR)
         ppaStep = try c.decodeIfPresent(Int.self, forKey: .ppaStep)
     }
@@ -180,8 +178,7 @@ public struct Estimate: Sendable {
         let startPpw = basePpw == 0 ? range.lowerBound : basePpw
         ppw = plan == .ppa ? match.ppw : min(range.upperBound, max(range.lowerBound, p.selectedPpw ?? startPpw))
         price = ppw * watts
-        let covered = p.subsidyCoversNode ? price : max(0, price - nodeAdder)
-        subsidy = plan != .ppa && p.prepaidPPA ? covered * Self.subsidyRate : 0
+        subsidy = plan != .ppa && p.prepaidPPA ? price * Self.subsidyRate : 0
         totalCost = price - subsidy
         commission = (ppw - basePpw) * watts
         commissionPerKw = (ppw - basePpw) * 1000
@@ -194,8 +191,8 @@ public struct Estimate: Sendable {
 
         cashPricePerKWh = offsetKWh > 0 ? (totalCost + batteryAdder * 0.5) / (offsetKWh * n) : 0
         roiYears = monthlyBill > 0 ? totalCost / (monthlyBill * 12) : 0
-        // Income counts only for the guaranteed years, once they are entered
-        let income = nodeMonthlyIncome * 12 * min(n, Double(p.nodeGuaranteeYears ?? years))
+        // Income counts only for the guaranteed years
+        let income = nodeMonthlyIncome * 12 * min(n, Double(p.nodeGuaranteeYears))
         cashSavings = utilityTotal - totalCost + income
         cashAverageMonthlySavings = cashSavings / months
         cashMonthlyCost = totalCost / months
