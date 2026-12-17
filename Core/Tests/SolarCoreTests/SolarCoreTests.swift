@@ -59,6 +59,9 @@ final class EstimateTests: XCTestCase {
         XCTAssertEqual(e.billWithNode, 11019.98 * 0.34 / 12, accuracy: 0.01)
         XCTAssertEqual(e.totalAdders, 20000)
         XCTAssertEqual(e.cashSavings, e.utilityTotal - e.totalCost + 400 * 300, accuracy: 0.01)
+        p.nodeGuaranteeYears = 5
+        XCTAssertEqual(Estimate(p).cashSavings, e.utilityTotal - e.totalCost + 400 * 60, accuracy: 0.01)
+        XCTAssertTrue(p.nodeIncomeGuaranteed); p.nodeIncome = 500; XCTAssertFalse(p.nodeIncomeGuaranteed); p.nodeIncome = 400
         for load in NodeLoad.allCases { print("node", load, "= \(load.watts * 0.72) kWh per 30 days") }
         let ppa = Estimate(p, plan: .ppa)                                       // nodes never touch a PPA
         XCTAssertEqual(ppa.systemKw, ppaBefore.systemKw); XCTAssertEqual(ppa.nodeMonthlyIncome, 0); XCTAssertEqual(ppa.totalAdders, 0)

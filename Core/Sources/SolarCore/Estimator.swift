@@ -58,9 +58,15 @@ public struct Project: Codable, Equatable, Sendable {
     public var nodeLoad = NodeLoad.ai
     public var nodePrice = 20000.0
     public var nodeIncome = 400.0       // per node, per month
+    public var nodeGuarantor = ""       // company behind the guarantee
+    public var nodeGuaranteeYears: Int? // nil until entered
     public var loanAPR = 9.99
     public var ppaStep: Int?            // index into Estimate.ppaCard
     public init() {}
+
+    /// The guaranteed minimum per node. Anything entered above it is an estimate.
+    public static let guaranteedNodeIncome = 400.0
+    public var nodeIncomeGuaranteed: Bool { nodeIncome <= Self.guaranteedNodeIncome }
 
     /// Quotes saved by earlier versions lack the newer fields.
     public init(from decoder: Decoder) throws {
@@ -79,6 +85,8 @@ public struct Project: Codable, Equatable, Sendable {
         nodePrice = try get(.nodePrice, d.nodePrice)
         if nodes == 0 && nodePrice == 0 { nodePrice = d.nodePrice }     // version 1.1 had no price yet
         months = try get(.months, d.months); nodeIncome = try get(.nodeIncome, d.nodeIncome)
+        nodeGuarantor = try get(.nodeGuarantor, d.nodeGuarantor)
+        nodeGuaranteeYears = try c.decodeIfPresent(Int.self, forKey: .nodeGuaranteeYears)
         loanAPR = try get(.loanAPR, d.loanAPR)
         ppaStep = try c.decodeIfPresent(Int.self, forKey: .ppaStep)
     }
@@ -172,7 +180,8 @@ public struct Estimate: Sendable {
 
         cashPricePerKWh = offsetKWh > 0 ? (totalCost + batteryAdder * 0.5) / (offsetKWh * n) : 0
         roiYears = monthlyBill > 0 ? totalCost / (monthlyBill * 12) : 0
-        let income = nodeMonthlyIncome * months
+        // Income counts only for the guaranteed years, once they are entered
+        let income = nodeMonthlyIncome * 12 * min(n, Double(p.nodeGuaranteeYears ?? years))
         cashSavings = utilityTotal - totalCost + income
         cashAverageMonthlySavings = cashSavings / months
         cashMonthlyCost = totalCost / months

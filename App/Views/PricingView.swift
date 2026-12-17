@@ -18,7 +18,7 @@ struct PricingView: View {
         ScrollView {
             VStack(spacing: 16) {
                 Picker("Plan", selection: $plan) { ForEach(Plan.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented)
-                PlanSummary(e: e, plan: plan, term: term)
+                PlanSummary(e: e, project: session.project, plan: plan, term: term)
                 if plan == .loan { loanCard(e) }
                 if plan == .ppa && session.project.nodes > 0 { Label("The data node is left out. It is for cash and loan only.", systemImage: "info.circle").font(.subheadline).foregroundStyle(Theme.soft).frame(maxWidth: .infinity, alignment: .leading) }
                 PlanDetails(e: e, plan: plan, term: term).card(0)
@@ -114,6 +114,16 @@ struct PricingView: View {
     }
 }
 
+extension Project {
+    var nodeIncomeWord: String { nodeIncomeGuaranteed ? "guaranteed" : "estimated" }
+    var nodeIncomeNote: String {
+        let name = nodeGuarantor.trimmingCharacters(in: .whitespaces), company = name.isEmpty ? "the node company" : name
+        let term = nodeGuaranteeYears.map { " for \($0) year\($0 == 1 ? "" : "s")" } ?? ""
+        let amount = min(nodeIncome, Self.guaranteedNodeIncome).wholeMoney
+        return "\(amount) a month per node is guaranteed by \(company)\(term), under the node agreement." + (nodeIncomeGuaranteed ? "" : " Income above that is an estimate.")
+    }
+}
+
 struct SharedPDF: Identifiable { let url: URL; let id = UUID() }
 struct ShareSheet: UIViewControllerRepresentable {
     let url: URL
@@ -139,22 +149,22 @@ extension Estimate {
 }
 
 struct PlanSummary: View {
-    let e: Estimate, plan: Plan, term: Int
+    let e: Estimate, project: Project, plan: Plan, term: Int
     var body: some View {
         let cost = e.monthly(plan, term), net = e.net(plan, term), diff = e.monthlyBill - net, most = max(cost, e.monthlyBill, e.nodeMonthlyIncome, 1)
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(abs(diff).money).font(.system(size: 54, weight: .bold)).monospacedDigit().foregroundStyle(diff >= 0 ? Theme.green : .orange).minimumScaleFactor(0.6).lineLimit(1)
-                Text(diff >= 0 ? "less each month than the current bill\(e.nodes > 0 ? ", counting estimated node income" : "")" : "more each month than the current bill\(e.nodes > 0 ? ", counting estimated node income" : "")").foregroundStyle(Theme.soft)
+                Text(diff >= 0 ? "less each month than the current bill\(e.nodes > 0 ? ", counting \(project.nodeIncomeWord) node income" : "")" : "more each month than the current bill\(e.nodes > 0 ? ", counting \(project.nodeIncomeWord) node income" : "")").foregroundStyle(Theme.soft)
             }
             VStack(spacing: 14) {
                 bar("Current bill", e.monthlyBill, most, Color(white: 0.6))
                 bar(plan == .cash ? "Cash cost over \(e.years) years" : plan == .loan ? "Loan payment" : "PPA payment", cost, most, Theme.green)
                 if e.nodes > 0 {
-                    bar("Estimated node income", e.nodeMonthlyIncome, most, Theme.sky)
+                    bar("\(project.nodeIncomeWord.capitalized) node income", e.nodeMonthlyIncome, most, Theme.sky)
                     Divider().overlay(Theme.line)
                     HStack { Text(net >= 0 ? "Left to pay" : "Left over").fontWeight(.semibold); Spacer(); Text("\(abs(net).money)/mo").fontWeight(.bold).monospacedDigit() }
-                    Text("Node income is an estimate and not guaranteed.").font(.subheadline).foregroundStyle(Theme.soft).frame(maxWidth: .infinity, alignment: .leading)
+                    Text(project.nodeIncomeNote).font(.subheadline).foregroundStyle(Theme.soft).frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
             .card()
@@ -218,7 +228,7 @@ struct QuotePage: View {
     let name: String?, project: Project, e: Estimate, plan: Plan, term: Int
     var body: some View {
         let cost = e.monthly(plan, term), net = e.net(plan, term), diff = e.monthlyBill - net
-        let node = e.nodes == 0 ? [] : [("Estimated data node income", "\(e.nodeMonthlyIncome.money)/mo"), (net >= 0 ? "Left to pay" : "Left over", "\(abs(net).money)/mo")]
+        let node = e.nodes == 0 ? [] : [("\(project.nodeIncomeWord.capitalized) data node income", "\(e.nodeMonthlyIncome.money)/mo"), (net >= 0 ? "Left to pay" : "Left over", "\(abs(net).money)/mo")]
         let rate = plan == .loan ? [("Interest rate", "\(project.loanAPR.places(2))%")] : []
         VStack(alignment: .leading, spacing: e.nodes > 0 ? 18 : 24) {
             VStack(alignment: .leading, spacing: 4) {
@@ -227,13 +237,13 @@ struct QuotePage: View {
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(abs(diff).money).font(.system(size: 56, weight: .bold)).foregroundStyle(diff >= 0 ? Color(red: 0.03, green: 0.45, blue: 0.2) : Color(red: 0.65, green: 0.3, blue: 0))
-                Text(diff >= 0 ? "less each month than the current bill\(e.nodes > 0 ? ", counting estimated node income" : "")" : "more each month than the current bill\(e.nodes > 0 ? ", counting estimated node income" : "")")
+                Text(diff >= 0 ? "less each month than the current bill\(e.nodes > 0 ? ", counting \(project.nodeIncomeWord) node income" : "")" : "more each month than the current bill\(e.nodes > 0 ? ", counting \(project.nodeIncomeWord) node income" : "")")
             }
             lines([("Current bill", "\(e.monthlyBill.money)/mo"), (plan == .cash ? "Cash cost spread over \(e.years) years" : "\(plan.rawValue) payment", "\(cost.money)/mo")] + node)
             lines([("Yearly usage", "\(Int(project.yearlyKWh.rounded()).formatted()) kWh"), ("Price per kWh", project.pricePerKWh.money3), ("Offset", "\(Int(project.offsetPercent))%")])
             lines(e.details(plan, term) + rate)
             Spacer()
-            Text("Assumes the utility rate rises 8% a year\(plan == .ppa ? " and the PPA rate 3.59% a year" : "").\(plan == .loan ? " Loan rates run from 6.99% to 12.99% with excellent credit and depend on lender approval." : "")\(e.nodes > 0 ? " Data node income and power use are estimates, change with workload, and are not guaranteed." : "") Not a lending offer. Estimates only. No liability for decisions.").font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text("Assumes the utility rate rises 8% a year\(plan == .ppa ? " and the PPA rate 3.59% a year" : "").\(plan == .loan ? " Loan rates run from 6.99% to 12.99% with excellent credit and depend on lender approval." : "")\(e.nodes > 0 ? " \(project.nodeIncomeNote) Node power use is an estimate and changes with workload." : "") Not a lending offer. Estimates only. No liability for decisions.").font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .font(.system(size: 14)).foregroundStyle(.black).padding(54).frame(width: 612, height: 792, alignment: .topLeading).background(.white).environment(\.colorScheme, .light)
     }
