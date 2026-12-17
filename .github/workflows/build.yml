@@ -3,6 +3,8 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+permissions:
+  contents: write
 concurrency:
   group: build
   cancel-in-progress: true
@@ -40,3 +42,12 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: contains(github.event.head_commit.message, '[shots]') || github.event_name == 'workflow_dispatch'
         with: { name: screenshots, path: shots }
+      - name: Publish build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rm -rf out && mkdir out && cp SolarEstimator.ipa out/ && { [ -d shots ] && cp -r shots out/ || true; }
+          cd out && git init -q -b builds && git add -A
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -qm "Build ${{ github.run_number }}"
+          git push -qf "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}" builds
+          cd .. && gh release create "v1.0-${{ github.run_number }}" SolarEstimator.ipa --target "$GITHUB_SHA" --title "Solar Estimator 1.0 (${{ github.run_number }})" --notes "Unsigned IPA. Sign it with your Apple ID when installing."
