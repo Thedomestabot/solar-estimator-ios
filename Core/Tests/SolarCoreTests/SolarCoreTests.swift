@@ -50,14 +50,14 @@ final class EstimateTests: XCTestCase {
     func testDataNode() {
         var p = Project(); p.yearlyKWh = 6858.98
         let before = Estimate(p), ppaBefore = Estimate(p, plan: .ppa)
-        p.nodes = 1; p.nodePrice = 5000
+        p.nodes = 1
         let e = Estimate(p, plan: .loan)
         XCTAssertEqual(e.nodeYearlyKWh, 4161, accuracy: 0.01)                   // 475 W all year
         XCTAssertEqual(e.totalYearlyKWh, 11019.98, accuracy: 0.01)
         XCTAssertEqual(e.systemKw, 7.95, accuracy: 0.011)
         XCTAssertEqual(e.monthlyBill, before.monthlyBill, accuracy: 0.001)      // still today's bill
         XCTAssertEqual(e.billWithNode, 11019.98 * 0.34 / 12, accuracy: 0.01)
-        XCTAssertEqual(e.totalAdders, 5000)
+        XCTAssertEqual(e.totalAdders, 20000)
         XCTAssertEqual(e.cashSavings, e.utilityTotal - e.totalCost + 400 * 300, accuracy: 0.01)
         for load in NodeLoad.allCases { print("node", load, "= \(load.watts * 0.72) kWh per 30 days") }
         let ppa = Estimate(p, plan: .ppa)                                       // nodes never touch a PPA
@@ -101,6 +101,11 @@ final class BillReaderTests: XCTestCase {
         XCTAssertEqual(r.included.last?.label, "Jul 2025")
         XCTAssertEqual(r.unit, .daily)
         XCTAssertEqual(r.yearlyKWh ?? 0, 6859, accuracy: 25)
+        var p = Project(); p.months = r.usageMonths
+        let table = p.calendarMonths
+        print("table =", table.map { "\($0.label) \($0.kWh)" }.joined(separator: ", "))
+        XCTAssertEqual(table.map { String($0.label.prefix(3)) }, ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"])
+        XCTAssertEqual(table.reduce(0) { $0 + $1.kWh }, Int(r.yearlyKWh!.rounded()))
     }
     func testTiltedPhoto() throws { check(try BillReader.read(image("tilted.jpg")), bill, within: 0.35) }
     func testPDF() throws { check(try BillReader.read(pdf: CGPDFDocument(url("scan.pdf") as CFURL)!), bill, within: 0.2) }

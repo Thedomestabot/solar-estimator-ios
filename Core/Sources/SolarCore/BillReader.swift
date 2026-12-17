@@ -23,6 +23,9 @@ public struct BillReading: @unchecked Sendable {
 
     public func value(_ m: MonthUsage) -> Double? { m.exact ?? axis.value(at: m.y) }
     public var included: [MonthUsage] { months.filter(\.included) }
+    public var usageMonths: [UsageMonth] {
+        included.compactMap { m in value(m).map { UsageMonth(label: m.label, kWh: $0 * (unit == .daily ? Estimate.daysPerMonth : 1)) } }
+    }
     public var yearlyKWh: Double? {
         let v = included.compactMap(value)
         guard !v.isEmpty else { return nil }

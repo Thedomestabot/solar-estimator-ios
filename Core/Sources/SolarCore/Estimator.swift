@@ -28,10 +28,19 @@ public enum NodeLoad: String, CaseIterable, Codable, Sendable {
     public var yearlyKWh: Double { watts * 8760 / 1000 }
 }
 
+/// One month of the home's usage.
+public struct UsageMonth: Codable, Equatable, Sendable {
+    public var label: String, kWh: Double
+    public init(label: String, kWh: Double) { self.label = label; self.kWh = kWh }
+    /// 0 for January to 11 for December, when the label names a month.
+    var calendarIndex: Int? { Interpreter.months.firstIndex { label.hasPrefix($0) } }
+}
+
 /// Everything entered for one customer. Saved as is.
 public struct Project: Codable, Equatable, Sendable {
     public var yearlyKWh = 0.0
     public var usageNote = ""
+    public var months: [UsageMonth] = []
     public var pricePerKWh = 0.34
     public var offsetPercent = 100.0
     public var systemSizeOverride: Double?
@@ -47,7 +56,7 @@ public struct Project: Codable, Equatable, Sendable {
     public var yearsInHome = 25
     public var nodes = 0
     public var nodeLoad = NodeLoad.ai
-    public var nodePrice = 0.0
+    public var nodePrice = 20000.0
     public var nodeIncome = 400.0       // per node, per month
     public var loanAPR = 9.99
     public var ppaStep: Int?            // index into Estimate.ppaCard
@@ -67,7 +76,9 @@ public struct Project: Codable, Equatable, Sendable {
         selectedPpw = try c.decodeIfPresent(Double.self, forKey: .selectedPpw)
         yearsInHome = try get(.yearsInHome, d.yearsInHome)
         nodes = try get(.nodes, d.nodes); nodeLoad = try get(.nodeLoad, d.nodeLoad)
-        nodePrice = try get(.nodePrice, d.nodePrice); nodeIncome = try get(.nodeIncome, d.nodeIncome)
+        nodePrice = try get(.nodePrice, d.nodePrice)
+        if nodes == 0 && nodePrice == 0 { nodePrice = d.nodePrice }     // version 1.1 had no price yet
+        months = try get(.months, d.months); nodeIncome = try get(.nodeIncome, d.nodeIncome)
         loanAPR = try get(.loanAPR, d.loanAPR)
         ppaStep = try c.decodeIfPresent(Int.self, forKey: .ppaStep)
     }
@@ -191,6 +202,20 @@ public struct Estimate: Sendable {
         var y = Int(roiYears), m = Int(((roiYears - Double(y)) * 12).rounded(.up))
         if m == 12 { y += 1; m = 0 }
         return "\(y) yr \(m) mo"
+    }
+}
+
+extension Project {
+    /// Months from January to December in whole kWh that add up to the yearly total. Empty when the bill gave no monthly detail.
+    public var calendarMonths: [(label: String, kWh: Int)] {
+        guard months.count >= 2 else { return [] }
+        let named = months.allSatisfy { $0.calendarIndex != nil }
+        let sorted = named ? months.enumerated().sorted { ($0.element.calendarIndex!, $0.offset) < ($1.element.calendarIndex!, $1.offset) }.map(\.element) : months
+        var whole = sorted.map { Int($0.kWh.rounded(.down)) }
+        let spare = Int(sorted.reduce(0) { $0 + $1.kWh }.rounded()) - whole.reduce(0, +)
+        let byFraction = sorted.indices.sorted { sorted[$0].kWh - sorted[$0].kWh.rounded(.down) > sorted[$1].kWh - sorted[$1].kWh.rounded(.down) }
+        for i in byFraction.prefix(max(0, spare)) { whole[i] += 1 }
+        return zip(sorted, whole).map { (label: $0.label, kWh: $1) }
     }
 }
 

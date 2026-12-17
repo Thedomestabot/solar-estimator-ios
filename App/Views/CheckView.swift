@@ -36,6 +36,7 @@ struct CheckView: View {
                     guard let yearly, let r = session.reading else { return }
                     session.project.yearlyKWh = yearly
                     session.project.systemSizeOverride = nil
+                    session.project.months = r.usageMonths
                     session.project.usageNote = r.included.compactMap { m in r.value(m).map { "\(m.label): \($0.places(2))" } }.joined(separator: ", ")
                     session.path.append(.system)
                 }

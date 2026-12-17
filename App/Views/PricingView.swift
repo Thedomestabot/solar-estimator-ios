@@ -59,7 +59,7 @@ struct PricingView: View {
         .alert("Save this customer", isPresented: $naming) { TextField("Name", text: $name); Button("Save") { save() }; Button("Cancel", role: .cancel) {} }
         .sheet(item: $sharing) { ShareSheet(url: $0.url).presentationDetents([.medium, .large]) }
         .task {
-            if CommandLine.arguments.contains("pdf") { try? await Task.sleep(for: .seconds(2)); sharing = makePDF(Estimate(session.project, plan: plan)) }
+            if CommandLine.arguments.contains("pdf") { plan = .loan; try? await Task.sleep(for: .seconds(2)); sharing = makePDF(Estimate(session.project, plan: plan)) }
             if CommandLine.arguments.contains("loan") { plan = .loan }
         }
     }
@@ -101,14 +101,15 @@ struct PricingView: View {
     }
 
     @MainActor private func makePDF(_ e: Estimate) -> SharedPDF? {
-        let page = QuotePage(name: session.saved?.name, project: session.project, e: e, plan: plan, term: term)
-        let renderer = ImageRenderer(content: page)
         let url = URL.temporaryDirectory.appending(path: "Solar quote.pdf")
-        renderer.render { size, draw in
-            var box = CGRect(origin: .zero, size: size)
-            guard let ctx = CGContext(url as CFURL, mediaBox: &box, nil) else { return }
-            ctx.beginPDFPage(nil); draw(ctx); ctx.endPDFPage(); ctx.closePDF()
+        var box = CGRect(x: 0, y: 0, width: 612, height: 792)
+        guard let ctx = CGContext(url as CFURL, mediaBox: &box, nil) else { return nil }
+        func add(_ page: some View) {
+            ImageRenderer(content: page).render { _, draw in ctx.beginPDFPage(nil); draw(ctx); ctx.endPDFPage() }
         }
+        add(QuotePage(name: session.saved?.name, project: session.project, e: e, plan: plan, term: term))
+        if !session.project.calendarMonths.isEmpty { add(UsagePage(project: session.project, e: e)) }
+        ctx.closePDF()
         return FileManager.default.fileExists(atPath: url.path) ? SharedPDF(url: url) : nil
     }
 }
@@ -180,7 +181,39 @@ struct PlanDetails: View {
     }
 }
 
-/// One US Letter page for the customer.
+/// Second page: the home's usage for each month, January to December.
+struct UsagePage: View {
+    let project: Project, e: Estimate
+    var body: some View {
+        let months = project.calendarMonths, most = Double(max(1, months.map(\.kWh).max() ?? 1)), total = months.reduce(0) { $0 + $1.kWh }
+        VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Electric usage by month").font(.system(size: 28, weight: .bold))
+                Text("Read from the usage graph on the electric bill").foregroundStyle(.secondary)
+            }
+            VStack(spacing: 0) {
+                ForEach(Array(months.enumerated()), id: \.offset) { _, m in
+                    HStack(spacing: 14) {
+                        Text(m.label).frame(width: 78, alignment: .leading)
+                        Rectangle().fill(Color(red: 0.12, green: 0.45, blue: 0.7)).frame(width: max(2, 310 * Double(m.kWh) / most), height: 16)
+                        Spacer(minLength: 0)
+                        Text("\(m.kWh.formatted()) kWh").fontWeight(.semibold).monospacedDigit()
+                    }
+                    .frame(height: 35)
+                    Rectangle().fill(Color(white: 0.85)).frame(height: 1)
+                }
+                HStack { Text(months.count == 12 ? "Year" : "Total of \(months.count) months"); Spacer(); Text("\(total.formatted()) kWh") }.font(.system(size: 16, weight: .bold)).frame(height: 42)
+                HStack { Text("Average month"); Spacer(); Text("\(Int((Double(total) / Double(months.count)).rounded()).formatted()) kWh").fontWeight(.semibold) }
+                if e.nodes > 0 { HStack { Text("Data node, added each month"); Spacer(); Text("+\(Int((e.nodeYearlyKWh / 12).rounded()).formatted()) kWh").fontWeight(.semibold) }.padding(.top, 10) }
+            }
+            Spacer()
+            Text("Months are read from a graph, so small differences from the bill are normal.").font(.system(size: 10)).foregroundStyle(.secondary)
+        }
+        .font(.system(size: 14)).foregroundStyle(.black).padding(54).frame(width: 612, height: 792, alignment: .topLeading).background(.white).environment(\.colorScheme, .light)
+    }
+}
+
+/// First page for the customer, US Letter.
 struct QuotePage: View {
     let name: String?, project: Project, e: Estimate, plan: Plan, term: Int
     var body: some View {
@@ -207,7 +240,7 @@ struct QuotePage: View {
     private func lines(_ a: [(String, String)]) -> some View {
         VStack(spacing: 0) {
             ForEach(Array(a.enumerated()), id: \.offset) { _, d in
-                HStack { Text(d.0); Spacer(); Text(d.1).fontWeight(.semibold) }.padding(.vertical, 8)
+                HStack { Text(d.0); Spacer(); Text(d.1).fontWeight(.semibold) }.padding(.vertical, 6)
                 Rectangle().fill(Color(white: 0.85)).frame(height: 1)
             }
         }
