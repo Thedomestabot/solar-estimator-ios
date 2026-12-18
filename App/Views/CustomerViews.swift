@@ -96,11 +96,6 @@ struct RoofCard: View {
                         MapPolygon(coordinates: edge.map { CLLocationCoordinate2D(latitude: $0[0], longitude: $0[1]) })
                             .foregroundStyle(Color.clear).stroke(Color.red, lineWidth: 3)
                     }
-                    ForEach(Array(outlines.enumerated()), id: \.offset) { _, plane in
-                        MapPolygon(coordinates: plane.outlineCorners.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) })
-                            .foregroundStyle(Color.clear)
-                            .stroke(Color.yellow, lineWidth: 1.5)
-                    }
                     ForEach(Array(layout.enumerated()), id: \.offset) { i, panel in
                         MapPolygon(coordinates: panel.corners.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) })
                             .foregroundStyle(i < needed ? Color.blue.opacity(0.85) : Color.white.opacity(0.18))
@@ -111,7 +106,7 @@ struct RoofCard: View {
                 if !layout.isEmpty {
                     Text(outlines.isEmpty
                          ? "Blue: the \(min(needed, layout.count)) panels for this system, south roofs first. Outlined: room for more. Every panel sits 1 ft from roof edges and ridges. A mock-up; confirm on site."
-                         : "Red: the roof edge. Yellow: each roof plane. Blue: the \(min(needed, layout.count)) panels for this system, filling south, then east, west and north. Outlined: room for more. Every panel sits 1 ft from edges, ridges, hips and valleys. A mock-up; confirm on site.")
+                         : "Red: the roof edge. Blue: the \(min(needed, layout.count)) panels for this system, filling south, then east, west and north. Outlined: room for more. Every panel sits 1 ft from edges, ridges, hips and valleys. A mock-up; confirm on site.")
                         .font(.footnote).foregroundStyle(Theme.soft)
                 }
             }

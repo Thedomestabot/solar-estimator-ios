@@ -303,6 +303,20 @@ final class RoofPlaneTests: XCTestCase {
         XCTAssertEqual(again.layout.count, roof.layout.count)
     }
 
+    func testRoughRoof() throws {
+        let roof = try run("house3.json", "dsm3.tif", "mask3.tif")
+        XCTAssertLessThanOrEqual(roof.orderedPlanes.count, 14, "rough roof should not shatter into pieces")
+        XCTAssertGreaterThan(roof.layout.count, 25)
+        // Every panel square to the house: edges at the same angle (mod 90°)
+        let turns = roof.layout.map { p -> Double in
+            let c = p.corners, dx = (c[1].longitude - c[0].longitude) * cos(c[0].latitude * .pi / 180) * 111_320, dy = (c[1].latitude - c[0].latitude) * 110_574
+            return ((atan2(dy, dx) * 180 / .pi).truncatingRemainder(dividingBy: 90) + 90).truncatingRemainder(dividingBy: 90)
+        }
+        XCTAssertLessThan(turns.max()! - turns.min()!, 0.5, "\(turns)")
+        // ... and square to the outline's edges (house turned 7°)
+        XCTAssertEqual(turns[0], 7, accuracy: 2)
+    }
+
     func testHarderHouse() throws {
         let roof = try run("house2.json", "dsm2.tif", "mask2.tif")
         XCTAssertGreaterThanOrEqual(roof.orderedPlanes.count, 7)
@@ -339,7 +353,6 @@ final class RoofPlaneTests: XCTestCase {
             ctx.setFillColor(i < 16 ? CGColor(red: 0.15, green: 0.4, blue: 0.95, alpha: 1) : CGColor(red: 1, green: 1, blue: 1, alpha: 0.25)); ctx.fillPath()
         }
         ctx.setLineWidth(1.5); ctx.setStrokeColor(CGColor(red: 1, green: 0.85, blue: 0, alpha: 1))
-        for p in roof.orderedPlanes { path(p.outline); ctx.strokePath() }
         ctx.setLineWidth(3); ctx.setStrokeColor(CGColor(red: 1, green: 0.2, blue: 0.2, alpha: 1))
         if let o = roof.outline { path(o); ctx.strokePath() }
         guard let img = ctx.makeImage(), let dest = CGImageDestinationCreateWithURL(URL(fileURLWithPath: dir).appendingPathComponent("\(name).png") as CFURL, "public.png" as CFString, 1, nil) else { return }

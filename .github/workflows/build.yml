@@ -31,7 +31,7 @@ jobs:
       - name: Build for iPhone
         run: |
           set -o pipefail
-          xcodebuild -project SolarEstimator.xcodeproj -scheme SolarEstimator -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO MARKETING_VERSION=1.13 CURRENT_PROJECT_VERSION=${{ github.run_number }} build > build.log 2>&1 || { grep -E "error:|warning: unre" build.log | sort -u | head -40; exit 1; }
+          xcodebuild -project SolarEstimator.xcodeproj -scheme SolarEstimator -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO MARKETING_VERSION=1.14 CURRENT_PROJECT_VERSION=${{ github.run_number }} build > build.log 2>&1 || { grep -E "error:|warning: unre" build.log | sort -u | head -40; exit 1; }
           mkdir Payload && cp -r build/Build/Products/Release-iphoneos/SolarEstimator.app Payload/
           zip -qry SolarEstimator.ipa Payload && ls -la SolarEstimator.ipa
       - uses: actions/upload-artifact@v4
@@ -60,4 +60,4 @@ jobs:
           cd out && git init -q -b builds && git add -A
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -qm "Build ${{ github.run_number }}"
           git push -qf "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}" builds
-          cd .. && gh release create "v1.13-${{ github.run_number }}" SolarEstimator.ipa --target "$GITHUB_SHA" --title "Solar Estimator 1.13 (${{ github.run_number }})" --notes "Unsigned IPA. Sign it with your Apple ID when installing."
+          cd .. && gh release create "v1.14-${{ github.run_number }}" SolarEstimator.ipa --target "$GITHUB_SHA" --title "Solar Estimator 1.14 (${{ github.run_number }})" --notes "Unsigned IPA. Sign it with your Apple ID when installing."

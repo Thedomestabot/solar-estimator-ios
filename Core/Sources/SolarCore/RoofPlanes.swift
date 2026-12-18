@@ -190,7 +190,7 @@ public enum RoofPlanes {
         for i in 0..<(w * h) where foot[i] && !raw[i] { foot[i] = foot[i] && z[i].isFinite && z[i] > -1000 }
 
         // 2. Smoothed heights and the slope direction at every pixel
-        let s = g.boxMean(z, foot, 2)
+        let s = g.boxMean(z, foot, 3)
         var nx = [Double](repeating: .nan, count: w * h), ny = nx, nz = nx
         for r in 2..<(h - 2) {
             for c in 2..<(w - 2) where foot[r * w + c] {
@@ -216,9 +216,9 @@ public enum RoofPlanes {
         // 3. Grow flat regions from the smoothest spots
         var label = [Int](repeating: 0, count: w * h)
         var params: [Int: (Double, Double, Double)] = [:]
-        let cosA: Double = cos(10 * Double.pi / 180), minPx = Int(2.0 / (px * px))
+        let cosA: Double = cos(12 * Double.pi / 180), minPx = Int(2.0 / (px * px))
         var next = 1
-        for seed in dev.indices.filter({ dev[$0] <= 3 }).sorted(by: { dev[$0] < dev[$1] }) where label[seed] == 0 {
+        for seed in dev.indices.filter({ dev[$0] <= 4 }).sorted(by: { dev[$0] < dev[$1] }) where label[seed] == 0 {
             let id = next
             label[seed] = id
             var stack = [seed], members = [seed]
@@ -237,7 +237,7 @@ public enum RoofPlanes {
                     if dot < cosA { continue }
                     if let pl = plane {
                         let fitZ: Double = pl.0 * xm[q] + pl.1 * ym[q] + pl.2
-                        if abs(z[q] - fitZ) > 0.15 { continue }
+                        if abs(z[q] - fitZ) > 0.2 { continue }
                     }
                     label[q] = id; stack.append(q); members.append(q)
                     sx += nx[q]; sy += ny[q]; sz += nz[q]
@@ -278,11 +278,11 @@ public enum RoofPlanes {
                 let a = key / 100_000, b = key % 100_000
                 guard let pa = params[a], let pb = params[b] else { continue }
                 let na = normal(pa), nb = normal(pb)
-                guard na.0 * nb.0 + na.1 * nb.1 + na.2 * nb.2 > cos(6 * Double.pi / 180) else { continue }
+                guard na.0 * nb.0 + na.1 * nb.1 + na.2 * nb.2 > cos(10 * Double.pi / 180) else { continue }
                 let both = label.indices.filter { label[$0] == a || label[$0] == b }
                 var err = 0.0
                 for i in both { err += abs(z[i] - (pa.0 * xm[i] + pa.1 * ym[i] + pa.2)) }
-                guard err / Double(max(1, both.count)) < 0.12 else { continue }
+                guard err / Double(max(1, both.count)) < 0.2 else { continue }
                 for i in both { label[i] = a }
                 params[a] = fit(both.map { xm[$0] }, both.map { ym[$0] }, both.map { z[$0] })
                 params[b] = nil
@@ -368,7 +368,9 @@ public enum RoofPlanes {
                 spot[i] = inside((xm[i], ym[i]), poly)
             }
             func turn(_ a: Double, _ b: Double) -> Double { abs(((b - a + 540).truncatingRemainder(dividingBy: 360)) - 180) }
-            let angles: [Double] = pitch >= 5 ? [(-1...4).map { axis + Double($0) * 90 }.min { turn($0, facing) < turn($1, facing) }!] : [axis, axis + 90]
+            // Panels run square to the house: its edges are measured counterclockwise from east, panel directions clockwise from north
+            let bearing = -axis
+            let angles: [Double] = pitch >= 5 ? [(-1...4).map { bearing + Double($0) * 90 }.min { turn($0, facing) < turn($1, facing) }!] : [bearing, bearing + 90]
             var panels: [[(Double, Double)]] = []
             for a in angles {
                 let got = pack(spot, w, h, pitch: pitch, angle: a, meters: meters, pixel: pixel)
