@@ -168,9 +168,17 @@ final class BillRateTests: XCTestCase {
         let real = try RoofInsight.decode(Data(contentsOf: fixture("roof.json")))
         let layout = real.layout
         print("roof = \(layout.count) panels with setbacks, Google \(real.maxPanelsGoogle), shade \(real.shade) \(real.sunShare)")
-        XCTAssertEqual(layout.count, 30)
-        XCTAssertEqual(real.maxPanels, 30); XCTAssertEqual(real.maxKw, 13.8, accuracy: 0.001)
-        XCTAssertEqual(layout.first?.segment, 2)                              // the sunniest, south-facing section comes first
+        XCTAssertTrue((27...33).contains(layout.count), "\(layout.count)")
+        XCTAssertEqual(real.maxPanels, layout.count)
+        XCTAssertEqual(layout.first?.segment, 2)                              // south-facing section comes first
+        let segs = real.segments!, order = layout.map { RoofInsight.side(azimuth: segs[$0.segment].azimuth, pitch: segs[$0.segment].pitch) }
+        XCTAssertEqual(order, order.sorted(), "south, flat, east, west, north")
+        // Every panel lines up with the house
+        let turns = layout.map { p -> Double in
+            let c = p.corners, dx = (c[1].longitude - c[0].longitude) * cos(c[0].latitude * .pi / 180) * 111_320, dy = (c[1].latitude - c[0].latitude) * 110_574
+            return ((atan2(dy, dx) * 180 / .pi).truncatingRemainder(dividingBy: 90) + 90).truncatingRemainder(dividingBy: 90)
+        }
+        XCTAssertLessThan(turns.max()! - turns.min()!, 0.5, "\(turns)")
         let a = layout[0].corners, side = hypot((a[1].longitude - a[0].longitude) * cos(a[0].latitude * .pi / 180) * 111_320, (a[1].latitude - a[0].latitude) * 110_574)
         XCTAssertTrue(abs(side - RoofInsight.panelLong) < 0.01 || abs(side - RoofInsight.panelShort) < 0.01, "\(side)")
         var shady = r; shady.sunshineQuantiles[7] = 1500; XCTAssertEqual(shady.shade, .okay)

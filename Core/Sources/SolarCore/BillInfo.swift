@@ -112,52 +112,126 @@ public struct RoofInsight: Codable, Equatable, Sendable {
 
     public static func panels(forKw kw: Double) -> Int { Int((kw * 1000 / panelWatts).rounded(.up)) }
 
-    /// Panels that fit with the setbacks, sunniest roof sections first.
+    /// Panels that fit with 1 ft setbacks, lined up with the house. Filled south first, then flat roofs, east, west and north last.
     public var layout: [Placed] {
+        let key = "\(latitude),\(longitude),\(segments?.count ?? 0),\(spots?.count ?? 0)"
+        if let hit = LayoutCache.shared.get(key) { return hit }
+        let out = makeLayout()
+        LayoutCache.shared.set(key, out)
+        return out
+    }
+
+    /// Which way a roof faces, in fill order.
+    public static func side(azimuth: Double, pitch: Double) -> Int {
+        if pitch < 5 { return 1 }
+        let a = (azimuth.truncatingRemainder(dividingBy: 360) + 360).truncatingRemainder(dividingBy: 360)
+        return (135..<225).contains(a) ? 0 : (45..<135).contains(a) ? 2 : (225..<315).contains(a) ? 3 : 4
+    }
+
+    func makeLayout() -> [Placed] {
         guard let segments, let spots, !segments.isEmpty else { return [] }
         let gl = googlePanel?.first ?? 1.879, gw = googlePanel?.last ?? 1.045
         let lat0 = latitude, lng0 = longitude, east = cos(lat0 * .pi / 180) * 111_320, north = 110_574.0
         func xy(_ la: Double, _ lo: Double) -> (Double, Double) { ((lo - lng0) * east, (la - lat0) * north) }
-        var out: [(sun: Double, placed: [Placed])] = []
+        func corner(_ p: (Double, Double)) -> Corner { Corner(latitude: lat0 + p.1 / north, longitude: lng0 + p.0 / east) }
+
+        // The house's main direction, so every panel lines up with it
+        var sx = 0.0, cx4 = 0.0
+        for s in segments where s.pitch >= 5 {
+            let w = max(1, Double(spots.filter { $0.segment == segments.firstIndex(of: s)! }.count))
+            let t = (s.azimuth.truncatingRemainder(dividingBy: 90)) * 4 * .pi / 180
+            sx += w * sin(t); cx4 += w * cos(t)
+        }
+        let axis = ((atan2(sx, cx4) * 180 / .pi / 4).truncatingRemainder(dividingBy: 90) + 90).truncatingRemainder(dividingBy: 90)
+        func snap(_ az: Double) -> Double {
+            (-1...4).map { axis + Double($0) * 90 }.min { abs(diff($0, az)) < abs(diff($1, az)) }!
+        }
+        func diff(_ a: Double, _ b: Double) -> Double { ((b - a + 540).truncatingRemainder(dividingBy: 360)) - 180 }
+
+        let cell = 0.05, closeBy = 0.6, outBy = 0.3, sb = Self.setback, gap = Self.gap
+        var found: [(side: Int, sun: Double, panels: [Placed])] = []
         for (i, s) in segments.enumerated() {
-            let t = s.azimuth * .pi / 180, d = (sin(t), cos(t)), r = (cos(t), -sin(t)), k = cos(s.pitch * .pi / 180)
-            let c = xy(s.centerLat, s.centerLng)
-            // Roof axes: u along the ridge, v down the slope, in meters on the roof surface
-            func to(_ p: (Double, Double)) -> (Double, Double) { let x = p.0 - c.0, y = p.1 - c.1; return (x * r.0 + y * r.1, (x * d.0 + y * d.1) / k) }
-            func back(_ u: Double, _ v: Double) -> Corner {
-                let g = v * k, x = c.0 + u * r.0 + g * d.0, y = c.1 + u * r.1 + g * d.1
-                return Corner(latitude: lat0 + y / north, longitude: lng0 + x / east)
-            }
-            let mine: [(Double, Double, Double, Double)] = spots.filter { $0.segment == i }.map { p in
-                let (u, v) = to(xy(p.lat, p.lng)), (a, b) = p.landscape ? (gl, gw) : (gw, gl)
-                return (u - a / 2, u + a / 2, v - b / 2, v + b / 2)
-            }
+            let mine = spots.filter { $0.segment == i }
             guard !mine.isEmpty else { continue }
-            let box = [xy(s.swLat, s.swLng), xy(s.swLat, s.neLng), xy(s.neLat, s.swLng), xy(s.neLat, s.neLng)].map(to)
-            let u0 = box.map(\.0).min()!, u1 = box.map(\.0).max()!, v0 = box.map(\.1).min()!, v1 = box.map(\.1).max()!
-            let tol = Self.allowance, sb = Self.setback, gap = Self.gap
-            func inside(_ u: Double, _ v: Double) -> Bool { mine.contains { u >= $0.0 - tol && u <= $0.1 + tol && v >= $0.2 - tol && v <= $0.3 + tol } }
-            var best: [(Double, Double, Double, Double)] = []
-            for (a, b) in [(Self.panelLong, Self.panelShort), (Self.panelShort, Self.panelLong)] {
-                for ou in [0, a / 2] {
-                    for ov in [0, b / 2] {
-                        var got: [(Double, Double, Double, Double)] = [], u = u0 + sb + ou
-                        while u + a <= u1 - sb + 1e-9 {
-                            var v = v0 + sb + ov
-                            while v + b <= v1 - sb + 1e-9 {
-                                let pts = [(u, v), (u + a, v), (u, v + b), (u + a, v + b), (u + a / 2, v + b / 2)]
-                                if pts.allSatisfy({ inside($0.0, $0.1) }) { got.append((u, v, a, b)) }
-                                v += b + gap
+            let k = cos(s.pitch * .pi / 180), c = xy(s.centerLat, s.centerLng)
+            let t0 = s.azimuth * .pi / 180, tr = (cos(t0), -sin(t0)), td = (sin(t0), cos(t0))
+            let feet = mine.map { p -> (Double, Double, Double, Double) in let g = xy(p.lat, p.lng); return p.landscape ? (g.0, g.1, gl, gw) : (g.0, g.1, gw, gl) }
+            let box0 = xy(s.swLat, s.swLng), box1 = xy(s.neLat, s.neLng)
+            var best: [Placed] = []
+            for angle in s.pitch >= 5 ? [snap(s.azimuth)] : [axis, axis + 90] {
+                let t = angle * .pi / 180, r = (cos(t), -sin(t)), d = (sin(t), cos(t))
+                func ground(_ u: Double, _ v: Double) -> (Double, Double) { (c.0 + u * r.0 + v * k * d.0, c.1 + u * r.1 + v * k * d.1) }
+                func roof(_ p: (Double, Double)) -> (Double, Double) { let x = p.0 - c.0, y = p.1 - c.1; return (x * r.0 + y * r.1, (x * d.0 + y * d.1) / k) }
+                // Where Google put panels, in this roof's own axes
+                var pts: [(Double, Double)] = []
+                for f in feet { for su in [-1.0, 1], sv in [-1.0, 1] { pts.append(roof((f.0 + su * f.2 / 2 * tr.0 + sv * f.3 / 2 * k * td.0, f.1 + su * f.2 / 2 * tr.1 + sv * f.3 / 2 * k * td.1))) } }
+                let u0 = pts.map(\.0).min()! - 1, u1 = pts.map(\.0).max()! + 1, v0 = pts.map(\.1).min()! - 1, v1 = pts.map(\.1).max()! + 1
+                let nu = Int((u1 - u0) / cell) + 1, nv = Int((v1 - v0) / cell) + 1
+                var m = [Bool](repeating: false, count: nu * nv)
+                for iu in 0..<nu { for iv in 0..<nv {
+                    let g = ground(u0 + Double(iu) * cell, v0 + Double(iv) * cell)
+                    m[iu * nv + iv] = feet.contains { f in
+                        let dx = g.0 - f.0, dy = g.1 - f.1
+                        return abs(dx * tr.0 + dy * tr.1) <= f.2 / 2 && abs((dx * td.0 + dy * td.1) / k) <= f.3 / 2
+                    }
+                } }
+                // Join the gaps between Google's panels, reach toward the roof edge, stay inside the roof section
+                m = Self.grow(m, nu, nv, Int((closeBy / cell).rounded()), set: true)
+                m = Self.grow(m, nu, nv, Int((closeBy / cell).rounded()), set: false)
+                m = Self.grow(m, nu, nv, Int((outBy / cell).rounded()), set: true)
+                for iu in 0..<nu { for iv in 0..<nv {
+                    let g = ground(u0 + Double(iu) * cell, v0 + Double(iv) * cell)
+                    if g.0 < box0.0 || g.0 > box1.0 || g.1 < box0.1 || g.1 > box1.1 { m[iu * nv + iv] = false }
+                } }
+                var sum = [Int](repeating: 0, count: (nu + 1) * (nv + 1))
+                for iu in 0..<nu { for iv in 0..<nv { sum[(iu + 1) * (nv + 1) + iv + 1] = (m[iu * nv + iv] ? 1 : 0) + sum[iu * (nv + 1) + iv + 1] + sum[(iu + 1) * (nv + 1) + iv] - sum[iu * (nv + 1) + iv] } }
+                func clear(_ u: Double, _ v: Double, _ a: Double, _ b: Double) -> Bool {
+                    let i0 = Int(((u - sb - u0) / cell).rounded()), i1 = Int(((u + a + sb - u0) / cell).rounded())
+                    let j0 = Int(((v - sb - v0) / cell).rounded()), j1 = Int(((v + b + sb - v0) / cell).rounded())
+                    guard i0 >= 0, j0 >= 0, i1 < nu, j1 < nv else { return false }
+                    let n = (i1 - i0 + 1) * (j1 - j0 + 1)
+                    let got = sum[(i1 + 1) * (nv + 1) + j1 + 1] - sum[i0 * (nv + 1) + j1 + 1] - sum[(i1 + 1) * (nv + 1) + j0] + sum[i0 * (nv + 1) + j0]
+                    return Double(got) >= Double(n) * 0.995
+                }
+                // Try every grid offset and both panel turns; keep the one that fits the most
+                for (a, b) in [(Self.panelLong, Self.panelShort), (Self.panelShort, Self.panelLong)] {
+                    for ou in stride(from: 0.0, to: a + gap, by: 0.1) {
+                        for ov in stride(from: 0.0, to: b + gap, by: 0.1) {
+                            var got: [(Double, Double)] = []
+                            var u = u0 + ou
+                            while u + a < u1 {
+                                var v = v0 + ov
+                                while v + b < v1 { if clear(u, v, a, b) { got.append((u, v)) }; v += b + gap }
+                                u += a + gap
                             }
-                            u += a + gap
+                            if got.count > best.count {
+                                best = got.sorted { abs($0.1 - $1.1) > 0.01 ? $0.1 < $1.1 : $0.0 < $1.0 }.map { u, v in
+                                    Placed(segment: i, corners: [ground(u, v), ground(u + a, v), ground(u + a, v + b), ground(u, v + b)].map(corner))
+                                }
+                            }
                         }
-                        if got.count > best.count { best = got }
                     }
                 }
             }
-            out.append((s.medianSun, best.map { u, v, a, b in Placed(segment: i, corners: [back(u, v), back(u + a, v), back(u + a, v + b), back(u, v + b)]) }))
+            found.append((Self.side(azimuth: s.azimuth, pitch: s.pitch), s.medianSun, best))
         }
-        return out.sorted { $0.sun > $1.sun }.flatMap(\.placed)
+        return found.sorted { $0.side != $1.side ? $0.side < $1.side : $0.sun > $1.sun }.flatMap(\.panels)
+    }
+
+    /// Grows (set) or shrinks the filled cells by `steps`, one cell sideways or up/down at a time.
+    static func grow(_ m: [Bool], _ nu: Int, _ nv: Int, _ steps: Int, set: Bool) -> [Bool] {
+        var cur = m
+        for _ in 0..<steps {
+            var next = cur
+            for iu in 0..<nu { for iv in 0..<nv where cur[iu * nv + iv] != set {
+                let near = [(iu - 1, iv), (iu + 1, iv), (iu, iv - 1), (iu, iv + 1)].contains { a, b in
+                    a < 0 || b < 0 || a >= nu || b >= nv ? !set : cur[a * nv + b] == set
+                }
+                if near { next[iu * nv + iv] = set }
+            } }
+            cur = next
+        }
+        return cur
     }
 
     /// How many of these panels fit: the layout with setbacks, else Google's area.
@@ -217,4 +291,12 @@ public struct RoofInsight: Codable, Equatable, Sendable {
         r.setValue(Bundle.main.bundleIdentifier, forHTTPHeaderField: "X-Ios-Bundle-Identifier")
         return r
     }
+}
+
+final class LayoutCache: @unchecked Sendable {
+    static let shared = LayoutCache()
+    private var store: [String: [RoofInsight.Placed]] = [:]
+    private let lock = NSLock()
+    func get(_ k: String) -> [RoofInsight.Placed]? { lock.lock(); defer { lock.unlock() }; return store[k] }
+    func set(_ k: String, _ v: [RoofInsight.Placed]) { lock.lock(); store[k] = v; lock.unlock() }
 }
