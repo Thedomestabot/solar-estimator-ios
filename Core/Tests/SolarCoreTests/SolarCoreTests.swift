@@ -285,7 +285,7 @@ final class RoofPlaneTests: XCTestCase {
         let found = RoofPlanes.find(dsm: dsm, mask: mask, roof: roof)
         roof.planes = found.planes; roof.outline = found.outline
         print("planes \(house) = \(roof.orderedPlanes.map { "\(Int($0.azimuth ?? 0))°:\($0.panels.count)/\($0.outline.count)pts" }) outline \(found.outline.count)pts total \(roof.layout.count) in \(Date().timeIntervalSince(start))s")
-        draw(roof, dsm, name: house.replacingOccurrences(of: ".json", with: ""))
+        draw(roof, dsm, name: house.replacingOccurrences(of: ".json", with: ""), blocked: found.blocked)
         return roof
     }
 
@@ -311,7 +311,7 @@ final class RoofPlaneTests: XCTestCase {
     }
 
     /// Saves a picture of the traced roof for checking by eye (CI only).
-    func draw(_ roof: RoofInsight, _ dsm: GeoGrid, name: String) {
+    func draw(_ roof: RoofInsight, _ dsm: GeoGrid, name: String, blocked: [Bool] = []) {
         #if canImport(CoreGraphics) && canImport(ImageIO)
         guard let dir = ProcessInfo.processInfo.environment["ROOF_SHOTS"] else { return }
         let w = dsm.width, h = dsm.height, scale = 2
@@ -320,7 +320,8 @@ final class RoofPlaneTests: XCTestCase {
         for r in 0..<h {
             for c in 0..<w {
                 let g = CGFloat((dsm.values[r * w + c] - lo) / max(0.01, hi - lo))
-                ctx.setFillColor(CGColor(red: g, green: g, blue: g, alpha: 1))
+                let b = !blocked.isEmpty && blocked[r * w + c]
+                ctx.setFillColor(CGColor(red: b ? 0.9 : g, green: b ? 0.1 : g, blue: b ? 0.1 : g, alpha: 1))
                 ctx.fill(CGRect(x: c * scale, y: (h - 1 - r) * scale, width: scale, height: scale))
             }
         }

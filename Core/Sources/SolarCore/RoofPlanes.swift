@@ -49,7 +49,7 @@ extension RoofInsight {
 
 /// Finds each roof plane from the height map, then packs panels on it 1 ft in from every edge, ridge, hip and valley.
 public enum RoofPlanes {
-    public struct Found: Sendable { public var planes: [RoofInsight.Plane]; public var outline: [[Double]] }
+    public struct Found: Sendable { public var planes: [RoofInsight.Plane]; public var outline: [[Double]]; public var blocked: [Bool] = [] }
 
     /// Grid helpers on a w × h pixel image, index = row * w + col.
     struct Grid {
@@ -386,7 +386,7 @@ public enum RoofPlanes {
                                             outline: poly.map(latLng), panels: panels.map { $0.map(latLng) },
                                             pitch: pitch, azimuth: facing))
         }
-        return Found(planes: planes, outline: outline.map(latLng))
+        return Found(planes: planes, outline: outline.map(latLng), blocked: blocked)
     }
 
     static func inside(_ p: (Double, Double), _ poly: [(Double, Double)]) -> Bool {
