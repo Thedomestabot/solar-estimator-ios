@@ -97,6 +97,8 @@ public struct RoofInsight: Codable, Equatable, Sendable {
     public var segments: [Segment]?, spots: [Spot]?, googlePanel: [Double]?
     /// Roof planes traced from Google's height map, with their panels. Missing when only the basic roof data loaded.
     public var planes: [Plane]?
+    /// The roof's outer edge as [latitude, longitude] points, when traced.
+    public var outline: [[Double]]?
 
     public init(maxArrayAreaMeters2: Double, maxPanelsGoogle: Int, maxSunshineHoursPerYear: Double, sunshineQuantiles: [Double], roofAreaMeters2: Double, imageryQuality: String, latitude: Double, longitude: Double) {
         self.maxArrayAreaMeters2 = maxArrayAreaMeters2; self.maxPanelsGoogle = maxPanelsGoogle; self.maxSunshineHoursPerYear = maxSunshineHoursPerYear

@@ -91,10 +91,14 @@ struct RoofCard: View {
                 let outlines = session.project.roof?.orderedPlanes ?? []
                 Map(initialPosition: .camera(MapCamera(centerCoordinate: c, distance: 90, heading: 0, pitch: 0))) {
                     if layout.isEmpty { Marker("", coordinate: c) }
+                    if let edge = session.project.roof?.outline, edge.count >= 3 {
+                        MapPolygon(coordinates: edge.map { CLLocationCoordinate2D(latitude: $0[0], longitude: $0[1]) })
+                            .foregroundStyle(Color.clear).stroke(Color.red, lineWidth: 3)
+                    }
                     ForEach(Array(outlines.enumerated()), id: \.offset) { _, plane in
                         MapPolygon(coordinates: plane.outlineCorners.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) })
-                            .foregroundStyle(Color.yellow.opacity(0.08))
-                            .stroke(Color.yellow.opacity(0.9), lineWidth: 1.5)
+                            .foregroundStyle(Color.clear)
+                            .stroke(Color.yellow, lineWidth: 1.5)
                     }
                     ForEach(Array(layout.enumerated()), id: \.offset) { i, panel in
                         MapPolygon(coordinates: panel.corners.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) })
@@ -106,7 +110,7 @@ struct RoofCard: View {
                 if !layout.isEmpty {
                     Text(outlines.isEmpty
                          ? "Blue: the \(min(needed, layout.count)) panels for this system, south roofs first. Outlined: room for more. Every panel sits 1 ft from roof edges and ridges. A mock-up; confirm on site."
-                         : "Yellow: each roof plane. Blue: the \(min(needed, layout.count)) panels for this system, filling south, then east, west and north. Outlined: room for more. Every panel sits 1 ft from edges, ridges, hips and valleys. A mock-up; confirm on site.")
+                         : "Red: the roof edge. Yellow: each roof plane. Blue: the \(min(needed, layout.count)) panels for this system, filling south, then east, west and north. Outlined: room for more. Every panel sits 1 ft from edges, ridges, hips and valleys. A mock-up; confirm on site.")
                         .font(.footnote).foregroundStyle(Theme.soft)
                 }
             }
@@ -130,7 +134,7 @@ struct RoofCard: View {
                 Button {
                     if showMap { showMap = false; return }
                     showMap = true
-                    if coordinate == nil && (session.project.roof == nil || (keySet && session.project.roof?.planes == nil)) { Task { await check() } }
+                    if coordinate == nil && (session.project.roof == nil || (keySet && session.project.roof?.outline == nil)) { Task { await check() } }
                 } label: {
                     HStack { if checking { ProgressView() }; Text(showMap ? "Hide roof" : (keySet && session.project.roof == nil ? "Show roof and check shade" : "Show roof")) }
                 }
@@ -147,7 +151,7 @@ struct RoofCard: View {
     struct Trouble: Error { let text: String }
 
     /// Traces each roof plane from Google's height map and roof mask. Throws what went wrong, step by step.
-    private func planes(for roof: RoofInsight, key: String) async throws -> [RoofInsight.Plane] {
+    private func planes(for roof: RoofInsight, key: String) async throws -> RoofPlanes.Found {
         func get(_ r: URLRequest, _ what: String) async throws -> Data {
             let data: Data, response: URLResponse
             do { (data, response) = try await URLSession.shared.data(for: r) } catch { throw Trouble(text: "\(what): no connection (\(error.localizedDescription))") }
@@ -169,7 +173,7 @@ struct RoofCard: View {
             do { dsm = try GeoTIFF.read(dsmData) } catch { throw Trouble(text: "Height map couldn’t be read: \(error) (\(dsmData.count) bytes, starts \(dsmData.prefix(4).map { String(format: "%02X", $0) }.joined()))") }
             do { mask = try GeoTIFF.read(maskData) } catch { throw Trouble(text: "Roof mask couldn’t be read: \(error) (\(maskData.count) bytes)") }
             let found = RoofPlanes.find(dsm: dsm, mask: mask, roof: roof)
-            guard !found.isEmpty else {
+            guard !found.planes.isEmpty else {
                 let roofPx = mask.values.filter { $0 > 0 }.count
                 throw Trouble(text: "No roof planes matched. Height map \(dsm.about); mask \(mask.about), \(roofPx) roof pixels; \(roof.segments?.count ?? 0) Google sections; first pixel at \(dsm.latLng(col: 0, row: 0)), house at \(roof.latitude), \(roof.longitude)")
             }
@@ -191,7 +195,7 @@ struct RoofCard: View {
             case 200:
                 var roof = try RoofInsight.decode(data)
                 session.project.roof = roof
-                do { roof.planes = try await planes(for: roof, key: key); session.project.roof = roof; details = nil }
+                do { let found = try await planes(for: roof, key: key); roof.planes = found.planes; roof.outline = found.outline; session.project.roof = roof; details = nil }
                 catch let t as Trouble { problem = "Roof outlines didn’t load, so panels are placed from Google’s basic roof data."; details = t.text.replacingOccurrences(of: key, with: "•••") }
                 catch { problem = "Roof outlines didn’t load."; details = "\(error)" }
             case 404: problem = "Google has no roof data for this address."

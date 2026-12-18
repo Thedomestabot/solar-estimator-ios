@@ -8,6 +8,7 @@ extension RoofInsight {
         public var outline: [[Double]]
         /// Each panel's four corners as [latitude, longitude].
         public var panels: [[[Double]]]
+        public var pitch: Double? = nil, azimuth: Double? = nil
         public var outlineCorners: [Corner] { outline.map { Corner(latitude: $0[0], longitude: $0[1]) } }
     }
 
@@ -48,15 +49,107 @@ extension RoofInsight {
 
 /// Finds each roof plane from the height map, then packs panels on it 1 ft in from every edge, ridge, hip and valley.
 public enum RoofPlanes {
-    public static func find(dsm: GeoGrid, mask: GeoGrid, roof: RoofInsight) -> [RoofInsight.Plane] {
-        guard let segments = roof.segments, !segments.isEmpty else { return [] }
-        let w = dsm.width, h = dsm.height, px = dsm.pixelX
+    public struct Found: Sendable { public var planes: [RoofInsight.Plane]; public var outline: [[Double]] }
+
+    /// Grid helpers on a w × h pixel image, index = row * w + col.
+    struct Grid {
+        let w: Int, h: Int
+        func dilate(_ m: [Bool], _ n: Int) -> [Bool] { RoofInsight.grow(m, h, w, n, set: true) }
+        func erode(_ m: [Bool], _ n: Int) -> [Bool] { RoofInsight.grow(m, h, w, n, set: false) }
+        func open(_ m: [Bool], _ n: Int) -> [Bool] { dilate(erode(m, n), n) }
+        func close(_ m: [Bool], _ n: Int) -> [Bool] { erode(dilate(m, n), n) }
+        /// Pieces joined side by side; label 0 is empty.
+        func label(_ m: [Bool]) -> (labels: [Int], sizes: [Int]) {
+            var lab = [Int](repeating: 0, count: w * h), sizes = [0]
+            for start in 0..<(w * h) where m[start] && lab[start] == 0 {
+                let id = sizes.count
+                var stack = [start], size = 0
+                lab[start] = id
+                while let p = stack.popLast() {
+                    size += 1
+                    let r = p / w, c = p % w
+                    if r > 0, m[p - w], lab[p - w] == 0 { lab[p - w] = id; stack.append(p - w) }
+                    if r < h - 1, m[p + w], lab[p + w] == 0 { lab[p + w] = id; stack.append(p + w) }
+                    if c > 0, m[p - 1], lab[p - 1] == 0 { lab[p - 1] = id; stack.append(p - 1) }
+                    if c < w - 1, m[p + 1], lab[p + 1] == 0 { lab[p + 1] = id; stack.append(p + 1) }
+                }
+                sizes.append(size)
+            }
+            return (lab, sizes)
+        }
+        /// Fills holes no bigger than `most` pixels (all holes when nil).
+        func fillHoles(_ m: [Bool], most: Int? = nil) -> [Bool] {
+            let (lab, sizes) = label(m.map { !$0 })
+            var edge = Set<Int>()
+            for c in 0..<w { edge.insert(lab[c]); edge.insert(lab[(h - 1) * w + c]) }
+            for r in 0..<h { edge.insert(lab[r * w]); edge.insert(lab[r * w + w - 1]) }
+            return m.indices.map { i in
+                if m[i] { return true }
+                let l = lab[i]
+                if edge.contains(l) { return false }
+                return most.map { sizes[l] <= $0 } ?? true
+            }
+        }
+        /// Box average of `v` over `m` pixels, (2k+1) wide.
+        func boxMean(_ v: [Double], _ m: [Bool], _ k: Int) -> [Double] {
+            let ww = w + 1
+            var s = [Double](repeating: 0, count: ww * (h + 1)), n = [Double](repeating: 0, count: ww * (h + 1))
+            for r in 0..<h {
+                for c in 0..<w {
+                    let i = (r + 1) * ww + c + 1, on = m[r * w + c]
+                    let x: Double = on ? v[r * w + c] : 0
+                    s[i] = x + s[i - 1] + s[i - ww] - s[i - ww - 1]
+                    n[i] = (on ? 1 : 0) + n[i - 1] + n[i - ww] - n[i - ww - 1]
+                }
+            }
+            var out = [Double](repeating: .nan, count: w * h)
+            for r in 0..<h {
+                for c in 0..<w where m[r * w + c] {
+                    let r0 = max(0, r - k), r1 = min(h, r + k + 1), c0 = max(0, c - k), c1 = min(w, c + k + 1)
+                    let a = r1 * ww + c1, b = r0 * ww + c1, d = r1 * ww + c0, e = r0 * ww + c0
+                    let cnt = n[a] - n[b] - n[d] + n[e]
+                    if cnt > 0 { out[r * w + c] = (s[a] - s[b] - s[d] + s[e]) / cnt }
+                }
+            }
+            return out
+        }
+    }
+
+    /// Least-squares plane z = a·x + b·y + c through the given points.
+    static func fit(_ xs: [Double], _ ys: [Double], _ zs: [Double]) -> (Double, Double, Double) {
+        var sxx = 0.0, sxy = 0.0, syy = 0.0, sx = 0.0, sy = 0.0, sz = 0.0, sxz = 0.0, syz = 0.0
+        let n = Double(xs.count)
+        for i in xs.indices {
+            let x = xs[i], y = ys[i], z = zs[i]
+            sxx += x * x; sxy += x * y; syy += y * y; sx += x; sy += y; sz += z; sxz += x * z; syz += y * z
+        }
+        // Solve [[sxx sxy sx][sxy syy sy][sx sy n]] p = [sxz syz sz]
+        let m = [[sxx, sxy, sx], [sxy, syy, sy], [sx, sy, n]], v = [sxz, syz, sz]
+        func det3(_ a: [[Double]]) -> Double {
+            let p1: Double = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
+            let p2: Double = a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
+            let p3: Double = a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0])
+            return p1 - p2 + p3
+        }
+        let d = det3(m)
+        guard abs(d) > 1e-12 else { return (0, 0, n > 0 ? sz / n : 0) }
+        var out = [0.0, 0.0, 0.0]
+        for k in 0..<3 {
+            var mk = m
+            for r in 0..<3 { mk[r][k] = v[r] }
+            out[k] = det3(mk) / d
+        }
+        return (out[0], out[1], out[2])
+    }
+
+    /// Finds the roof's outline and each roof plane from Google's height map, then lays panels on every plane
+    /// 1 ft in from edges, ridges, hips and valleys, keeping clear of vents and other things sticking up.
+    public static func find(dsm: GeoGrid, mask: GeoGrid, roof: RoofInsight) -> Found {
+        let w = dsm.width, h = dsm.height, g = Grid(w: w, h: h)
         let lat0 = roof.latitude, lng0 = roof.longitude
         let east = cos(lat0 * .pi / 180) * 111_320, north = 110_574.0
         func local(_ ll: (Double, Double)) -> (Double, Double) { ((ll.1 - lng0) * east, (ll.0 - lat0) * north) }
         func latLng(_ p: (Double, Double)) -> [Double] { [lat0 + p.1 / north, lng0 + p.0 / east] }
-
-        // Pixels to meters around the house (straight lines are fine over 100 m)
         let o = local(dsm.latLng(col: 0, row: 0))
         let ec = local(dsm.latLng(col: Double(w), row: 0)), er = local(dsm.latLng(col: 0, row: Double(h)))
         let cx = ((ec.0 - o.0) / Double(w), (ec.1 - o.1) / Double(w)), cy = ((er.0 - o.0) / Double(h), (er.1 - o.1) / Double(h))
@@ -66,99 +159,297 @@ public enum RoofPlanes {
             let x = p.0 - o.0, y = p.1 - o.1
             return ((x * cy.1 - y * cy.0) / det, (cx.0 * y - cx.1 * x) / det)
         }
+        let px = hypot(cx.0, cx.1)
+        let none = Found(planes: [], outline: [])
 
-        // Roof pixels
-        var roofPx = [Bool](repeating: false, count: w * h)
+        // 1. The house: Google's roof mask, cleaned, the piece under the house point, holes filled
+        var raw = [Bool](repeating: false, count: w * h)
+        var z = [Double](repeating: 0, count: w * h)
         for r in 0..<h {
             for c in 0..<w {
                 let mr = min(mask.height - 1, r * mask.height / h), mc = min(mask.width - 1, c * mask.width / w)
-                let z = dsm.values[r * w + c]
-                roofPx[r * w + c] = mask.values[mr * mask.width + mc] > 0 && z.isFinite && z > -1000
+                let v = dsm.values[r * w + c]
+                z[r * w + c] = Double(v)
+                raw[r * w + c] = mask.values[mr * mask.width + mc] > 0 && v.isFinite && v > -1000
             }
         }
-        // Smooth heights over roof pixels only, 5 × 5
-        var sum = [Double](repeating: 0, count: (w + 1) * (h + 1)), cnt = [Double](repeating: 0, count: (w + 1) * (h + 1))
-        for r in 0..<h {
-            for c in 0..<w {
-                let i = (r + 1) * (w + 1) + c + 1, on = roofPx[r * w + c]
-                let z: Double = on ? Double(dsm.values[r * w + c]) : 0
-                sum[i] = z + sum[i - 1] + sum[i - (w + 1)] - sum[i - (w + 1) - 1]
-                cnt[i] = (on ? 1 : 0) + cnt[i - 1] + cnt[i - (w + 1)] - cnt[i - (w + 1) - 1]
+        var foot = g.open(g.close(raw, 3), 2)
+        let (lab0, sizes0) = g.label(foot)
+        let home = pixel((0, 0))
+        let hr = min(h - 1, max(0, Int(home.1))), hc = min(w - 1, max(0, Int(home.0)))
+        var pick = lab0[hr * w + hc]
+        if pick == 0 {
+            var bestD = Double.infinity
+            for i in 0..<(w * h) where lab0[i] > 0 && sizes0[lab0[i]] > 300 {
+                let d = hypot(Double(i % w - hc), Double(i / w - hr))
+                if d < bestD { bestD = d; pick = lab0[i] }
             }
         }
-        var zs = [Double](repeating: .nan, count: w * h)
-        for r in 0..<h {
-            for c in 0..<w where roofPx[r * w + c] {
-                let r0 = max(0, r - 2), r1 = min(h, r + 3), c0 = max(0, c - 2), c1 = min(w, c + 3)
-                let a = r1 * (w + 1) + c1, b = r0 * (w + 1) + c1, d = r1 * (w + 1) + c0, e = r0 * (w + 1) + c0
-                let n = cnt[a] - cnt[b] - cnt[d] + cnt[e]
-                if n > 0 { zs[r * w + c] = (sum[a] - sum[b] - sum[d] + sum[e]) / n }
+        guard pick > 0 else { return none }
+        foot = g.fillHoles(lab0.map { $0 == pick })
+        for i in 0..<(w * h) where foot[i] && !raw[i] { foot[i] = foot[i] && z[i].isFinite && z[i] > -1000 }
+
+        // 2. Smoothed heights and the slope direction at every pixel
+        let s = g.boxMean(z, foot, 2)
+        var nx = [Double](repeating: .nan, count: w * h), ny = nx, nz = nx
+        for r in 2..<(h - 2) {
+            for c in 2..<(w - 2) where foot[r * w + c] {
+                let l = s[r * w + c - 2], rr = s[r * w + c + 2], u = s[(r - 2) * w + c], d = s[(r + 2) * w + c]
+                guard l.isFinite, rr.isFinite, u.isFinite, d.isFinite else { continue }
+                let dx: Double = (rr - l) / (4 * px), dy: Double = (u - d) / (4 * px)
+                let len = sqrt(dx * dx + dy * dy + 1)
+                nx[r * w + c] = -dx / len; ny[r * w + c] = -dy / len; nz[r * w + c] = 1 / len
             }
         }
-        // Slope and facing for every roof pixel, then the Google section it belongs to
-        let boxes = segments.map { s -> (Double, Double, Double, Double) in
-            let a = local((s.swLat, s.swLng)), b = local((s.neLat, s.neLng)); return (a.0 - 0.5, a.1 - 0.5, b.0 + 0.5, b.1 + 0.5)
+        let ok = nx.map { $0.isFinite }
+        let mx = g.boxMean(nx, ok, 2), my = g.boxMean(ny, ok, 2), mz = g.boxMean(nz, ok, 2)
+        var dev = [Double](repeating: 99, count: w * h)
+        for i in 0..<(w * h) where ok[i] {
+            let len = sqrt(mx[i] * mx[i] + my[i] * my[i] + mz[i] * mz[i])
+            guard len > 0 else { continue }
+            let dot = (nx[i] * mx[i] + ny[i] * my[i] + nz[i] * mz[i]) / len
+            dev[i] = acos(min(1, max(-1, dot))) * 180 / .pi
         }
-        var owner = [Int](repeating: -1, count: w * h)
-        for r in 1..<(h - 1) {
-            for c in 1..<(w - 1) where roofPx[r * w + c] {
-                let zl = zs[r * w + c - 1], zr = zs[r * w + c + 1], zu = zs[(r - 1) * w + c], zd = zs[(r + 1) * w + c]
-                guard zl.isFinite, zr.isFinite, zu.isFinite, zd.isFinite else { continue }
-                let dx: Double = (zr - zl) / (2 * px), dy: Double = (zu - zd) / (2 * px)
-                let slope = atan(hypot(dx, dy)) * 180 / .pi
-                let facing = (atan2(-dx, -dy) * 180 / .pi + 360).truncatingRemainder(dividingBy: 360)
-                let p = meters(Double(c) + 0.5, Double(r) + 0.5)
-                var best = 1e9, who = -1
-                for (i, s) in segments.enumerated() {
-                    let bx = boxes[i]
-                    guard p.0 >= bx.0, p.0 <= bx.2, p.1 >= bx.1, p.1 <= bx.3 else { continue }
-                    var cost: Double
-                    if s.pitch < 6 {
-                        cost = slope < 8 ? slope : 1e9
-                    } else {
-                        let turn = abs(((facing - s.azimuth + 540).truncatingRemainder(dividingBy: 360)) - 180)
-                        cost = slope >= 6 && turn < 35 ? turn + abs(slope - s.pitch) : 1e9
+        var xm = [Double](repeating: 0, count: w * h), ym = xm
+        for r in 0..<h { for c in 0..<w { let p = meters(Double(c) + 0.5, Double(r) + 0.5); xm[r * w + c] = p.0; ym[r * w + c] = p.1 } }
+
+        // 3. Grow flat regions from the smoothest spots
+        var label = [Int](repeating: 0, count: w * h)
+        var params: [Int: (Double, Double, Double)] = [:]
+        let cosA = cos(10 * .pi / 180), minPx = Int(2.0 / (px * px))
+        var next = 1
+        for seed in dev.indices.filter({ dev[$0] <= 3 }).sorted(by: { dev[$0] < dev[$1] }) where label[seed] == 0 {
+            let id = next
+            label[seed] = id
+            var stack = [seed], members = [seed]
+            var sx = nx[seed], sy = ny[seed], sz = nz[seed]
+            var plane: (Double, Double, Double)? = nil
+            while let p = stack.popLast() {
+                let r = p / w, c = p % w
+                var around: [Int] = []
+                if r > 0 { around.append(p - w) }
+                if r < h - 1 { around.append(p + w) }
+                if c > 0 { around.append(p - 1) }
+                if c < w - 1 { around.append(p + 1) }
+                for q in around where label[q] == 0 && ok[q] {
+                    let len = sqrt(sx * sx + sy * sy + sz * sz)
+                    let dot = (nx[q] * sx + ny[q] * sy + nz[q] * sz) / len
+                    if dot < cosA { continue }
+                    if let pl = plane {
+                        let fitZ: Double = pl.0 * xm[q] + pl.1 * ym[q] + pl.2
+                        if abs(z[q] - fitZ) > 0.15 { continue }
                     }
-                    if cost < best { best = cost; who = i }
+                    label[q] = id; stack.append(q); members.append(q)
+                    sx += nx[q]; sy += ny[q]; sz += nz[q]
+                    if [50, 200, 800, 3200, 12800].contains(members.count) {
+                        plane = fit(members.map { xm[$0] }, members.map { ym[$0] }, members.map { z[$0] })
+                    }
                 }
-                owner[r * w + c] = who
+            }
+            if members.count < minPx {
+                for p in members { label[p] = -1 }
+            } else {
+                params[id] = fit(members.map { xm[$0] }, members.map { ym[$0] }, members.map { z[$0] })
+                next += 1
+            }
+        }
+        for i in label.indices where label[i] < 0 { label[i] = 0 }
+        guard !params.isEmpty else { return none }
+
+        // 4. Join regions that are really the same plane
+        func normal(_ p: (Double, Double, Double)) -> (Double, Double, Double) {
+            let l = sqrt(p.0 * p.0 + p.1 * p.1 + 1); return (-p.0 / l, -p.1 / l, 1 / l)
+        }
+        var merged = true
+        while merged {
+            merged = false
+            var pairs = Set<Int>()
+            for r in 0..<h {
+                for c in 0..<w {
+                    let a = label[r * w + c]
+                    guard a > 0 else { continue }
+                    for (rr, cc) in [(r + 2, c), (r, c + 2)] where rr < h && cc < w {
+                        let b = label[rr * w + cc]
+                        if b > 0 && b != a { pairs.insert(min(a, b) * 100_000 + max(a, b)) }
+                    }
+                }
+            }
+            for key in pairs.sorted() {
+                let a = key / 100_000, b = key % 100_000
+                guard let pa = params[a], let pb = params[b] else { continue }
+                let na = normal(pa), nb = normal(pb)
+                guard na.0 * nb.0 + na.1 * nb.1 + na.2 * nb.2 > cos(6 * .pi / 180) else { continue }
+                let both = label.indices.filter { label[$0] == a || label[$0] == b }
+                var err = 0.0
+                for i in both { err += abs(z[i] - (pa.0 * xm[i] + pa.1 * ym[i] + pa.2)) }
+                guard err / Double(max(1, both.count)) < 0.12 else { continue }
+                for i in both { label[i] = a }
+                params[a] = fit(both.map { xm[$0] }, both.map { ym[$0] }, both.map { z[$0] })
+                params[b] = nil
+                merged = true
+                break
             }
         }
 
-        // The house's main direction, from the planes' sizes
-        var counts = [Int](repeating: 0, count: segments.count)
-        for v in owner where v >= 0 { counts[v] += 1 }
-        var sx = 0.0, sc = 0.0
-        for (i, s) in segments.enumerated() where s.pitch >= 5 {
-            let t = s.azimuth.truncatingRemainder(dividingBy: 90) * 4 * .pi / 180
-            sx += Double(counts[i]) * sin(t); sc += Double(counts[i]) * cos(t)
+        // 5. Every roof pixel goes to the nearby plane it fits best; pixels that fit none are obstacles
+        var box: [Int: (Int, Int, Int, Int)] = [:]
+        for i in label.indices where label[i] > 0 {
+            let r = i / w, c = i % w, b = box[label[i]] ?? (r, r, c, c)
+            box[label[i]] = (min(b.0, r), max(b.1, r), min(b.2, c), max(b.3, c))
         }
-        let axis = ((atan2(sx, sc) * 180 / .pi / 4).truncatingRemainder(dividingBy: 90) + 90).truncatingRemainder(dividingBy: 90)
-        func turn(_ a: Double, _ b: Double) -> Double { abs(((b - a + 540).truncatingRemainder(dividingBy: 360)) - 180) }
-        func snap(_ az: Double) -> Double { (-1...4).map { axis + Double($0) * 90 }.min { turn($0, az) < turn($1, az) }! }
+        var best = [Double](repeating: .infinity, count: w * h), owner = [Int](repeating: 0, count: w * h)
+        let reach = Int((1.5 / px).rounded())
+        for (id, p) in params {
+            guard let b = box[id] else { continue }
+            for r in max(0, b.0 - reach)...min(h - 1, b.1 + reach) {
+                for c in max(0, b.2 - reach)...min(w - 1, b.3 + reach) where foot[r * w + c] {
+                    let i = r * w + c
+                    let e = abs(z[i] - (p.0 * xm[i] + p.1 * ym[i] + p.2))
+                    if e < best[i] { best[i] = e; owner[i] = id }
+                }
+            }
+        }
+        var obstacle = [Bool](repeating: false, count: w * h)
+        for i in 0..<(w * h) where foot[i] && best[i] > 0.25 { obstacle[i] = true; owner[i] = 0 }
 
+        // 6. Pieces: each plane can show up in more than one place
+        var pieces: [(id: Int, plane: (Double, Double, Double), m: [Bool])] = []
+        for (id, p) in params.sorted(by: { $0.key < $1.key }) {
+            let m = g.open(owner.map { $0 == id }, 2)
+            let (lab, sizes) = g.label(m)
+            for k in 1..<sizes.count where sizes[k] >= minPx {
+                pieces.append((id, p, g.fillHoles(lab.map { $0 == k }, most: Int(0.3 / (px * px)))))
+            }
+        }
+        guard !pieces.isEmpty else { return none }
+
+        // 7. Share out the whole roof between pieces (nearest piece), then straighten the edges between them
+        var part = [Int](repeating: 0, count: w * h)
+        var queue: [Int] = []
+        for (k, piece) in pieces.enumerated() { for i in 0..<(w * h) where piece.m[i] { part[i] = k + 1; queue.append(i) } }
+        var head = 0
+        while head < queue.count {
+            let p = queue[head]; head += 1
+            let r = p / w, c = p % w
+            var around: [Int] = []
+            if r > 0 { around.append(p - w) }
+            if r < h - 1 { around.append(p + w) }
+            if c > 0 { around.append(p - 1) }
+            if c < w - 1 { around.append(p + 1) }
+            for q in around where foot[q] && part[q] == 0 { part[q] = part[p]; queue.append(q) }
+        }
+        for _ in 0..<3 {
+            var bestVote = [Double](repeating: -1, count: w * h), winner = part
+            for k in 1...pieces.count {
+                let vote = g.boxMean(part.map { $0 == k ? 1.0 : 0.0 }, foot, 3)
+                for i in 0..<(w * h) where foot[i] && vote[i] > bestVote[i] { bestVote[i] = vote[i]; winner[i] = k }
+            }
+            part = winner
+        }
+
+        // 8. Outlines with straight edges, lined up with the house
+        let outer = simplify(trace(foot, w, h).map { meters($0.0, $0.1) }, 0.3)
+        let axis = mainAxis(outer)
+        let outline = regularize(outer, axis: axis, minLength: 0.35)
+        let blocked = g.dilate(obstacle, 2)
         var planes: [RoofInsight.Plane] = []
-        for (i, s) in segments.enumerated() {
-            var m = owner.map { $0 == i }
-            guard m.contains(true) else { continue }
-            m = RoofInsight.grow(m, h, w, 1, set: false); m = RoofInsight.grow(m, h, w, 1, set: true)
-            m = RoofInsight.grow(m, h, w, 2, set: true); m = RoofInsight.grow(m, h, w, 2, set: false)
-            m = largest(m, w, h)
-            let area = Double(m.filter { $0 }.count) * px * px
-            guard area >= 2 else { continue }
-            let outline = trace(m, w, h).map { meters($0.0, $0.1) }
-            let simple = simplify(outline, 0.3)
-            guard simple.count >= 3 else { continue }
-            let angles = s.pitch >= 5 ? [snap(s.azimuth)] : [axis, axis + 90]
-            var best: [[(Double, Double)]] = []
-            for a in angles {
-                let got = pack(m, w, h, pitch: s.pitch, angle: a, meters: meters, pixel: pixel)
-                if got.count > best.count { best = got }
+        let segs = roof.segments ?? []
+        for (k, piece) in pieces.enumerated() {
+            let mine = largest(part.map { $0 == k + 1 }, w, h)
+            guard mine.filter({ $0 }).count >= minPx else { continue }
+            let poly = regularize(simplify(trace(mine, w, h).map { meters($0.0, $0.1) }, 0.4), axis: axis, minLength: 0.8)
+            guard poly.count >= 3 else { continue }
+            let p = piece.plane
+            let pitch = atan(hypot(p.0, p.1)) * 180 / .pi
+            let facing = (atan2(-p.0, -p.1) * 180 / .pi + 360).truncatingRemainder(dividingBy: 360)
+            // Panels: inside the straightened outline, on the roof, clear of obstacles
+            var spot = [Bool](repeating: false, count: w * h)
+            for i in 0..<(w * h) where foot[i] && !blocked[i] && (part[i] == k + 1 || mine[i]) {
+                spot[i] = inside((xm[i], ym[i]), poly)
             }
-            planes.append(RoofInsight.Plane(segment: i, side: RoofInsight.side(azimuth: s.azimuth, pitch: s.pitch), sun: s.sunshine.count >= 6 ? s.sunshine[5] : 0,
-                                            outline: simple.map(latLng), panels: best.map { $0.map(latLng) }))
+            func turn(_ a: Double, _ b: Double) -> Double { abs(((b - a + 540).truncatingRemainder(dividingBy: 360)) - 180) }
+            let angles: [Double] = pitch >= 5 ? [(-1...4).map { axis + Double($0) * 90 }.min { turn($0, facing) < turn($1, facing) }!] : [axis, axis + 90]
+            var panels: [[(Double, Double)]] = []
+            for a in angles {
+                let got = pack(spot, w, h, pitch: pitch, angle: a, meters: meters, pixel: pixel)
+                if got.count > panels.count { panels = got }
+            }
+            // Sun: from Google's matching roof section, when there is one
+            let center = (mine.indices.filter { mine[$0] }.map { xm[$0] }.reduce(0, +) / Double(max(1, mine.filter { $0 }.count)),
+                          mine.indices.filter { mine[$0] }.map { ym[$0] }.reduce(0, +) / Double(max(1, mine.filter { $0 }.count)))
+            var sun = 0.0, closest = Double.infinity
+            for sg in segs where pitch < 6 || turn(sg.azimuth, facing) < 40 {
+                let c = local((sg.centerLat, sg.centerLng)), d = hypot(c.0 - center.0, c.1 - center.1)
+                if d < closest { closest = d; sun = sg.sunshine.count >= 6 ? sg.sunshine[5] : 0 }
+            }
+            planes.append(RoofInsight.Plane(segment: k, side: RoofInsight.side(azimuth: facing, pitch: pitch), sun: sun,
+                                            outline: poly.map(latLng), panels: panels.map { $0.map(latLng) },
+                                            pitch: pitch, azimuth: facing))
         }
-        return planes
+        return Found(planes: planes, outline: outline.map(latLng))
+    }
+
+    static func inside(_ p: (Double, Double), _ poly: [(Double, Double)]) -> Bool {
+        var yes = false
+        var j = poly.count - 1
+        for i in poly.indices {
+            let a = poly[i], b = poly[j]
+            if (a.1 > p.1) != (b.1 > p.1) {
+                let x: Double = (b.0 - a.0) * (p.1 - a.1) / (b.1 - a.1) + a.0
+                if p.0 < x { yes.toggle() }
+            }
+            j = i
+        }
+        return yes
+    }
+
+    /// The house's main direction in degrees, from its outline's long edges.
+    static func mainAxis(_ poly: [(Double, Double)]) -> Double {
+        var s = 0.0, c = 0.0
+        for i in poly.indices {
+            let a = poly[i], b = poly[(i + 1) % poly.count]
+            let len = hypot(b.0 - a.0, b.1 - a.1), t = atan2(b.1 - a.1, b.0 - a.0) * 4
+            s += len * sin(t); c += len * cos(t)
+        }
+        return atan2(s, c) * 180 / .pi / 4
+    }
+
+    /// Snaps edges to the house's direction (every 45°) and rebuilds the corners where the edges meet.
+    static func regularize(_ poly: [(Double, Double)], axis: Double, minLength: Double) -> [(Double, Double)] {
+        var p = poly
+        var changed = true
+        while changed && p.count > 3 {
+            changed = false
+            for i in p.indices {
+                let a = p[i], b = p[(i + 1) % p.count]
+                if hypot(b.0 - a.0, b.1 - a.1) < minLength {
+                    p[i] = ((a.0 + b.0) / 2, (a.1 + b.1) / 2)
+                    p.remove(at: (i + 1) % p.count)
+                    changed = true
+                    break
+                }
+            }
+        }
+        guard p.count >= 3 else { return p }
+        var lines: [(Double, Double, Double)] = []
+        for i in p.indices {
+            let a = p[i], b = p[(i + 1) % p.count]
+            var t = atan2(b.1 - a.1, b.0 - a.0) * 180 / .pi
+            let snapped = axis + 45 * ((t - axis) / 45).rounded()
+            if abs(t - snapped) < 12 { t = snapped }
+            lines.append(((a.0 + b.0) / 2, (a.1 + b.1) / 2, t * .pi / 180))
+        }
+        var out: [(Double, Double)] = []
+        for i in p.indices {
+            let l1 = lines[(i + p.count - 1) % p.count], l2 = lines[i]
+            let d1 = (cos(l1.2), sin(l1.2)), d2 = (cos(l2.2), sin(l2.2))
+            let den = d1.0 * d2.1 - d1.1 * d2.0
+            if abs(den) < 0.15 { out.append(p[i]); continue }
+            let s: Double = ((l2.0 - l1.0) * d2.1 - (l2.1 - l1.1) * d2.0) / den
+            let q = (l1.0 + s * d1.0, l1.1 + s * d1.1)
+            out.append(hypot(q.0 - p[i].0, q.1 - p[i].1) > 1.0 ? p[i] : q)
+        }
+        return out
     }
 
     /// Panels on one plane in straight rows, lined up with the house; rows centered and columns kept in line where that costs nothing.

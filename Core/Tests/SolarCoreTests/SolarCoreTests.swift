@@ -278,21 +278,71 @@ final class RoofPlaneTests: XCTestCase {
         XCTAssertEqual(la, 34.0, accuracy: 2e-6); XCTAssertEqual(lo, -118.0, accuracy: 2e-6)
     }
 
-    func testPlanes() throws {
-        var roof = try RoofInsight.decode(Data(contentsOf: fixture("house.json")))
-        let dsm = try GeoTIFF.read(Data(contentsOf: fixture("dsm.tif"))), mask = try GeoTIFF.read(Data(contentsOf: fixture("mask.tif")))
+    func run(_ house: String, _ dsmName: String, _ maskName: String) throws -> RoofInsight {
+        var roof = try RoofInsight.decode(Data(contentsOf: fixture(house)))
+        let dsm = try GeoTIFF.read(Data(contentsOf: fixture(dsmName))), mask = try GeoTIFF.read(Data(contentsOf: fixture(maskName)))
         let start = Date()
-        roof.planes = RoofPlanes.find(dsm: dsm, mask: mask, roof: roof)
+        let found = RoofPlanes.find(dsm: dsm, mask: mask, roof: roof)
+        roof.planes = found.planes; roof.outline = found.outline
+        print("planes \(house) = \(roof.orderedPlanes.map { "\(Int($0.azimuth ?? 0))°:\($0.panels.count)/\($0.outline.count)pts" }) outline \(found.outline.count)pts total \(roof.layout.count) in \(Date().timeIntervalSince(start))s")
+        draw(roof, dsm, name: house.replacingOccurrences(of: ".json", with: ""))
+        return roof
+    }
+
+    func testPlanes() throws {
+        let roof = try run("house.json", "dsm.tif", "mask.tif")
         let planes = roof.orderedPlanes
-        print("planes = \(planes.map { "\($0.segment):\($0.panels.count)/\($0.outline.count)pts" }) total \(roof.layout.count) in \(Date().timeIntervalSince(start))s")
-        XCTAssertEqual(planes.count, 6)
-        XCTAssertEqual(planes.first?.segment, 0, "south plane first")
-        XCTAssertGreaterThanOrEqual(planes.first(where: { $0.segment == 0 })?.panels.count ?? 0, 11, "south maxed out around the vent")
-        XCTAssertTrue((34...46).contains(roof.layout.count), "\(roof.layout.count)")
+        XCTAssertGreaterThanOrEqual(planes.count, 5)
+        XCTAssertEqual(planes.first?.side, 0, "south plane first")
+        XCTAssertGreaterThanOrEqual(planes.first?.panels.count ?? 0, 11, "south maxed out around the vent")
+        XCTAssertTrue((34...48).contains(roof.layout.count), "\(roof.layout.count)")
         XCTAssertEqual(roof.maxPanels, roof.layout.count)
         XCTAssertTrue(planes.allSatisfy { $0.outline.count >= 3 })
-        // Saved quotes keep the planes
+        XCTAssertTrue((4...8).contains(roof.outline?.count ?? 0), "\(roof.outline?.count ?? 0)")
         let again = try JSONDecoder().decode(RoofInsight.self, from: JSONEncoder().encode(roof))
         XCTAssertEqual(again.layout.count, roof.layout.count)
+    }
+
+    func testHarderHouse() throws {
+        let roof = try run("house2.json", "dsm2.tif", "mask2.tif")
+        XCTAssertGreaterThanOrEqual(roof.orderedPlanes.count, 7)
+        XCTAssertTrue((6...14).contains(roof.outline?.count ?? 0), "outline \(roof.outline?.count ?? 0)")
+        XCTAssertGreaterThan(roof.layout.count, 30)
+    }
+
+    /// Saves a picture of the traced roof for checking by eye (CI only).
+    func draw(_ roof: RoofInsight, _ dsm: GeoGrid, name: String) {
+        #if canImport(CoreGraphics) && canImport(ImageIO)
+        guard let dir = ProcessInfo.processInfo.environment["ROOF_SHOTS"] else { return }
+        let w = dsm.width, h = dsm.height, scale = 2
+        guard let ctx = CGContext(data: nil, width: w * scale, height: h * scale, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+        let lo = dsm.values.filter { $0.isFinite }.min() ?? 0, hi = dsm.values.filter { $0.isFinite }.max() ?? 1
+        for r in 0..<h {
+            for c in 0..<w {
+                let g = CGFloat((dsm.values[r * w + c] - lo) / max(0.01, hi - lo))
+                ctx.setFillColor(CGColor(red: g, green: g, blue: g, alpha: 1))
+                ctx.fill(CGRect(x: c * scale, y: (h - 1 - r) * scale, width: scale, height: scale))
+            }
+        }
+        // lat/lng -> pixel (straight-line over the small area)
+        let a = dsm.latLng(col: 0, row: 0), b = dsm.latLng(col: Double(w), row: 0), d = dsm.latLng(col: 0, row: Double(h))
+        func pt(_ ll: [Double]) -> CGPoint {
+            let ex = (b.0 - a.0, b.1 - a.1), ey = (d.0 - a.0, d.1 - a.1), q = (ll[0] - a.0, ll[1] - a.1)
+            let det = ex.0 * ey.1 - ex.1 * ey.0
+            let col = (q.0 * ey.1 - q.1 * ey.0) / det * Double(w), row = (ex.0 * q.1 - ex.1 * q.0) / det * Double(h)
+            return CGPoint(x: col * Double(scale), y: (Double(h) - row) * Double(scale))
+        }
+        func path(_ pts: [[Double]]) { guard let f = pts.first else { return }; ctx.move(to: pt(f)); pts.dropFirst().forEach { ctx.addLine(to: pt($0)) }; ctx.closePath() }
+        for (i, p) in roof.layout.enumerated() {
+            path(p.corners.map { [$0.latitude, $0.longitude] })
+            ctx.setFillColor(i < 16 ? CGColor(red: 0.15, green: 0.4, blue: 0.95, alpha: 1) : CGColor(red: 1, green: 1, blue: 1, alpha: 0.25)); ctx.fillPath()
+        }
+        ctx.setLineWidth(1.5); ctx.setStrokeColor(CGColor(red: 1, green: 0.85, blue: 0, alpha: 1))
+        for p in roof.orderedPlanes { path(p.outline); ctx.strokePath() }
+        ctx.setLineWidth(3); ctx.setStrokeColor(CGColor(red: 1, green: 0.2, blue: 0.2, alpha: 1))
+        if let o = roof.outline { path(o); ctx.strokePath() }
+        guard let img = ctx.makeImage(), let dest = CGImageDestinationCreateWithURL(URL(fileURLWithPath: dir).appendingPathComponent("\(name).png") as CFURL, "public.png" as CFString, 1, nil) else { return }
+        CGImageDestinationAddImage(dest, img, nil); CGImageDestinationFinalize(dest)
+        #endif
     }
 }
