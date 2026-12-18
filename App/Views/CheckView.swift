@@ -96,6 +96,7 @@ struct CheckView: View {
     }
 
     private func graph(_ r: Binding<BillReading>) -> some View {
+        let topY = r.wrappedValue.axis.v1 == nil ? 0 : r.wrappedValue.axis.y1
         let size = CGSize(width: r.wrappedValue.picture.width, height: r.wrappedValue.picture.height)
         return VStack(alignment: .leading, spacing: 10) {
             GeometryReader { g in
@@ -117,7 +118,7 @@ struct CheckView: View {
                     }
                     guard let i = selected, let start = dragStart, abs(v.translation.height) > 3 else { return }
                     // Moves slower than the finger, for precision
-                    r.wrappedValue.months[i].y = min(r.wrappedValue.axis.y0, max(0, start + v.translation.height / k * 0.35))
+                    r.wrappedValue.months[i].y = min(r.wrappedValue.axis.y0, max(topY, start + v.translation.height / k * 0.35))
                     r.wrappedValue.months[i].exact = nil
                 }.onEnded { _ in dragStart = nil })
             }

@@ -11,6 +11,7 @@ struct SystemView: View {
         let e = Estimate(session.project)
         ScrollView {
             VStack(spacing: 16) {
+                CustomerCard(session: session)
                 HStack(alignment: .bottom) {
                     Button { sizeText = e.systemKw.places(2); editingSize = true } label: {
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -45,6 +46,7 @@ struct SystemView: View {
                 }
                 .tint(Theme.green).card()
 
+                RoofCard(session: session, systemKw: e.systemKw)
                 nodeCard(e)
 
                 DisclosureGroup("Other adders", isExpanded: $showMore) {

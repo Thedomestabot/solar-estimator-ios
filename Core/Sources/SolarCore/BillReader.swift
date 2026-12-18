@@ -22,8 +22,10 @@ public struct BillReading: @unchecked Sendable {
     public var unit: UsageUnit
     public var concern: Concern
     public var billRate: BillRate?       // from the PDF's text, when it has some
+    public var info = BillInfo()
 
-    public func value(_ m: MonthUsage) -> Double? { m.exact ?? axis.value(at: m.y) }
+    /// A bar measured off the graph never goes past the top of the scale. Amounts printed on the bill or typed are kept as they are.
+    public func value(_ m: MonthUsage) -> Double? { m.exact ?? axis.value(at: m.y).map { v in axis.v1.map { min(v, max($0, axis.v0)) } ?? v } }
     public var monthsUnread: Bool { months.allSatisfy { $0.label.hasPrefix("Bar ") } }
 
     /// Names one bar from typed text such as "nov", "Nov 24" or "11/24", then fills in every other bar around it.
@@ -80,19 +82,26 @@ public enum BillReader {
     public static func read(pdfData: Data) throws -> BillReading {
         guard let doc = PDFDocument(data: pdfData), let ref = doc.documentRef else { throw BillReaderError.unreadable }
         if doc.isLocked { throw BillReaderError.locked }
-        let rate = billRate(pdf: doc)
+        let text = billText(pdf: doc)
         var r = try read(pdf: ref)
-        r.billRate = rate
+        r.billRate = BillRate.read(text); r.info = BillInfo.read(text)
         return r
+    }
+
+    /// Page text from the PDF, else read off the page pictures (scanned PDFs).
+    public static func billText(pdf doc: PDFDocument) -> [String] {
+        let count = min(doc.pageCount, 8)
+        let text = (0..<count).map { doc.page(at: $0)?.string ?? "" }
+        if BillRate.read(text) != nil || !BillInfo.read(text).isEmpty { return text }
+        guard let ref = doc.documentRef else { return text }
+        return (1...max(1, count)).compactMap { ref.page(at: $0).flatMap(render) }.map { (try? textLines($0)) ?? "" }
     }
 
     /// From the PDF's text, else from reading the page pictures (scanned PDFs).
     public static func billRate(pdf doc: PDFDocument) -> BillRate? {
         let count = min(doc.pageCount, 8)
-        if let r = BillRate.read((0..<count).map { doc.page(at: $0)?.string ?? "" }) { return r }
-        guard let ref = doc.documentRef else { return nil }
-        let pictures = (1...max(1, count)).compactMap { ref.page(at: $0).flatMap(render) }
-        return billRate(images: pictures)
+        _ = count
+        return BillRate.read(billText(pdf: doc))
     }
 
     /// Reads the text on photos or scans of the bill, first page first.
@@ -101,7 +110,7 @@ public enum BillReader {
     }
 
     /// Page text rebuilt as lines, left to right, so a label and its amount stay together.
-    static func textLines(_ image: CGImage) throws -> String {
+    public static func textLines(_ image: CGImage) throws -> String {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = false
@@ -125,7 +134,8 @@ public enum BillReader {
             return q(a) < q(b)
         }!
         var r = try read(best)
-        r.billRate = billRate(images: images)
+        let text = images.prefix(8).map { (try? textLines($0)) ?? "" }
+        r.billRate = BillRate.read(text); r.info = BillInfo.read(text)
         return r
     }
 

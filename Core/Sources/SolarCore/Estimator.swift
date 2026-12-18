@@ -41,6 +41,9 @@ public struct Project: Codable, Equatable, Sendable {
     public var yearlyKWh = 0.0
     public var usageNote = ""
     public var months: [UsageMonth] = []
+    public var customerName = ""
+    public var serviceAddress = ""
+    public var roof: RoofInsight?
     public var pricePerKWh = 0.34
     public var offsetPercent = 100.0
     public var systemSizeOverride: Double?
@@ -90,6 +93,8 @@ public struct Project: Codable, Equatable, Sendable {
         nodesEnabled = try get(.nodesEnabled, true)
         prepaidPPA = try get(.prepaidPPA, false)                        // older quotes keep the price they were saved with
         systemSizeBasis = try c.decodeIfPresent(Double.self, forKey: .systemSizeBasis)
+        customerName = try get(.customerName, d.customerName); serviceAddress = try get(.serviceAddress, d.serviceAddress)
+        roof = try c.decodeIfPresent(RoofInsight.self, forKey: .roof)
         months = try get(.months, d.months); nodeIncome = try get(.nodeIncome, d.nodeIncome)
         loanAPR = try get(.loanAPR, d.loanAPR)
         ppaStep = try c.decodeIfPresent(Int.self, forKey: .ppaStep)

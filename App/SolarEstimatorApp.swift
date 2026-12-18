@@ -25,10 +25,13 @@ enum Theme {
     var name: String
     var date: Date
     var data: Data
+    @Attribute(.externalStorage) var bill: Data?
+    var address: String?
     init(name: String, project: Project) {
         self.name = name
         date = .now
         data = (try? JSONEncoder().encode(project)) ?? Data()
+        address = project.serviceAddress
     }
     var project: Project? { try? JSONDecoder().decode(Project.self, from: data) }
 }

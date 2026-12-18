@@ -53,7 +53,7 @@ struct PricingView: View {
         .sensoryFeedback(.success, trigger: savedCount)
         .bottomBar {
             HStack(spacing: 10) {
-                Button(session.saved == nil ? "Save" : "Update") { if session.saved == nil { naming = true } else { save() } }.buttonStyle(QuietButton()).frame(width: 110)
+                Button(session.saved == nil ? "Save" : "Update") { if session.saved == nil { name = session.project.customerName; naming = true } else { save() } }.buttonStyle(QuietButton()).frame(width: 110)
                 Button { sharing = makePDF(e) } label: { Label("Share PDF quote", systemImage: "square.and.arrow.up") }.buttonStyle(MainButton())
             }
         }
@@ -113,10 +113,11 @@ struct PricingView: View {
     }
 
     private func save() {
-        if let q = session.saved { q.data = (try? JSONEncoder().encode(session.project)) ?? q.data; q.date = .now }
+        if let q = session.saved { q.data = (try? JSONEncoder().encode(session.project)) ?? q.data; q.date = .now; q.address = session.project.serviceAddress; if q.bill == nil { q.bill = session.billPDF } }
         else {
             let clean = name.trimmingCharacters(in: .whitespaces)
             let q = SavedQuote(name: clean.isEmpty ? "Customer" : clean, project: session.project)
+            q.bill = session.billPDF
             store.insert(q); session.saved = q
         }
         try? store.save()
@@ -130,7 +131,7 @@ struct PricingView: View {
         func add(_ page: some View) {
             ImageRenderer(content: page).render { _, draw in ctx.beginPDFPage(nil); draw(ctx); ctx.endPDFPage() }
         }
-        add(QuotePage(name: session.saved?.name, project: session.project, e: e, plan: plan, term: term))
+        add(QuotePage(name: session.saved?.name ?? (session.project.customerName.isEmpty ? nil : session.project.customerName), project: session.project, e: e, plan: plan, term: term))
         if !session.project.calendarMonths.isEmpty { add(UsagePage(project: session.project, e: e)) }
         ctx.closePDF()
         return FileManager.default.fileExists(atPath: url.path) ? SharedPDF(url: url) : nil
@@ -256,6 +257,7 @@ struct QuotePage: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Solar estimate").font(.system(size: 34, weight: .bold))
                 Text([name.map { "Prepared for \($0)" }, Date.now.formatted(date: .long, time: .omitted)].compactMap { $0 }.joined(separator: ", ")).foregroundStyle(.secondary)
+                if !project.serviceAddress.isEmpty { Text(project.serviceAddress).foregroundStyle(.secondary) }
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(abs(diff).money).font(.system(size: 56, weight: .bold)).foregroundStyle(diff >= 0 ? Color(red: 0.03, green: 0.45, blue: 0.2) : Color(red: 0.65, green: 0.3, blue: 0))

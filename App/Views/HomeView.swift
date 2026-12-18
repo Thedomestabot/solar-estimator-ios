@@ -12,17 +12,22 @@ enum Screen: Hashable { case check, system, pricing }
     var reading: BillReading?
     var project = Project()
     var saved: SavedQuote?
+    var billPDF: Data?
     var path: [Screen] = []
 
-    func start(_ r: BillReading) { reading = r; project = Project(); saved = nil; path = [.check] }
+    func start(_ r: BillReading, bill: Data?) {
+        reading = r; project = Project(); saved = nil; billPDF = bill
+        project.customerName = r.info.name; project.serviceAddress = r.info.address
+        path = [.check]
+    }
     func start(yearly: Double, note: String) {
-        reading = nil; saved = nil
+        reading = nil; saved = nil; billPDF = nil
         project = Project(); project.yearlyKWh = yearly; project.usageNote = note
         path = [.system]
     }
     func open(_ q: SavedQuote) {
         guard let p = q.project else { return }
-        reading = nil; saved = q; project = p; path = [.system, .pricing]
+        reading = nil; saved = q; project = p; billPDF = q.bill; path = [.system, .pricing]
     }
 }
 
@@ -36,6 +41,7 @@ struct HomeView: View {
     @State private var busy = false
     @State private var photos: [PhotosPickerItem] = []
     @State private var problem: String?
+    @State private var settings = false
 
     var body: some View {
         NavigationStack(path: $session.path) {
@@ -71,6 +77,7 @@ struct HomeView: View {
             }
             .scrollContentBackground(.hidden).background(Theme.ground)
             .navigationTitle("Solar Estimator")
+            .toolbar { Button { settings = true } label: { Image(systemName: "gearshape") }.accessibilityLabel("Settings") }
             .navigationDestination(for: Screen.self) { s in
                 switch s {
                 case .check: CheckView(session: session)
@@ -88,7 +95,7 @@ struct HomeView: View {
         .fullScreenCover(isPresented: $scanning) {
             DocumentCamera { pages in
                 scanning = false
-                if !pages.isEmpty { read { try BillReader.read(images: pages.map { try $0.upright() }) } }
+                if !pages.isEmpty { read(bill: pages.pdfData) { try BillReader.read(images: pages.map { try $0.upright() }) } }
             }
             .ignoresSafeArea()
         }
@@ -100,10 +107,11 @@ struct HomeView: View {
                 var images: [UIImage] = []
                 for item in items { if let data = try? await item.loadTransferable(type: Data.self), let image = UIImage(data: data) { images.append(image) } }
                 guard !images.isEmpty else { problem = "Those photos could not be opened."; return }
-                read { try BillReader.read(images: images.map { try $0.upright() }) }
+                read(bill: images.pdfData) { try BillReader.read(images: images.map { try $0.upright() }) }
             }
         }
         .onOpenURL(perform: open)
+        .sheet(isPresented: $settings) { SettingsView() }
         .sheet(isPresented: $typing) { TypeUsageView { session.start(yearly: $0.yearlyKWh, note: $0.note) } }
         .alert("Could not read the bill", isPresented: .init(get: { problem != nil }, set: { if !$0 { problem = nil } })) { Button("OK") {} } message: { Text(problem ?? "") }
         .task { await demo() }
@@ -113,7 +121,7 @@ struct HomeView: View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text(q.name).font(.headline).foregroundStyle(.white)
-                Text(q.date.formatted(date: .abbreviated, time: .omitted)).font(.subheadline).foregroundStyle(Theme.soft)
+                Text([q.address ?? "", q.date.formatted(date: .abbreviated, time: .omitted)].filter { !$0.isEmpty }.joined(separator: " · ")).font(.subheadline).foregroundStyle(Theme.soft).lineLimit(1)
             }
             Spacer()
             if let p = q.project { Text("\(Estimate(p).systemKw.places(2)) kW").foregroundStyle(Theme.soft).monospacedDigit() }
@@ -125,20 +133,21 @@ struct HomeView: View {
         let data = try? Data(contentsOf: url)
         if scoped { url.stopAccessingSecurityScopedResource() }
         guard let data else { problem = "That file could not be opened."; return }
-        read {
+        let isPDF = data.prefix(1024).range(of: Data("%PDF".utf8)) != nil
+        read(bill: isPDF ? data : UIImage(data: data).map { [$0].pdfData }) {
             if data.prefix(1024).range(of: Data("%PDF".utf8)) != nil { return try BillReader.read(pdfData: data) }
             guard let image = UIImage(data: data) else { throw BillReaderError.unreadable }
             return try BillReader.read(images: [image.upright()])
         }
     }
 
-    private func read(_ work: @escaping @Sendable () throws -> BillReading) {
+    private func read(bill: Data? = nil, _ work: @escaping @Sendable () throws -> BillReading) {
         busy = true
         Task {
             let result = await Task.detached(priority: .userInitiated) { Result { try work() } }.value
             busy = false
             switch result {
-            case .success(let r): session.start(r)
+            case .success(let r): session.start(r, bill: bill)
             case .failure(let e): problem = e.localizedDescription
             }
         }
@@ -151,7 +160,9 @@ struct HomeView: View {
         guard name != "home", let r = try? await Task.detached(operation: { try BillReader.read(SampleBill.image()) }).value else { return }
         var shown = r
         if name == "months" { for i in shown.months.indices { shown.months[i].label = "Bar \(i + 1)" } }
-        session.start(shown)
+        shown.info = BillInfo(name: "Jane Sample", address: "100 Main St, Anytown, CA 90000")
+        session.start(shown, bill: nil)
+        session.project.roof = name == "system" ? RoofInsight(maxArrayAreaMeters2: 78.5, maxPanelsGoogle: 40, maxSunshineHoursPerYear: 1900, sunshineQuantiles: [300, 700, 900, 1100, 1300, 1500, 1650, 1750, 1800, 1850, 1900], roofAreaMeters2: 160, imageryQuality: "HIGH", latitude: 34.0522, longitude: -118.2437) : nil
         if name == "check" || name == "months" { return }
         session.project.yearlyKWh = r.yearlyKWh ?? 0
         session.project.months = r.usageMonths

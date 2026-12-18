@@ -142,6 +142,27 @@ final class BillRateTests: XCTestCase {
         check(split, 755.28, 1728, "split lines")
     }
 
+    func testNameAndAddress() throws {
+        for kind in ["raw", "layout"] {
+            let info = BillInfo.read(try pages(kind))
+            XCTAssertEqual(info.name, "Customer Sample", kind)
+            XCTAssertEqual(info.address, "100 Main St, Anytown, CA 90000", kind)
+        }
+        let other = BillInfo.read(["JANE Q DOE\n2450 N OAK AVE APT 4\nSPRINGFIELD IL 62704\nAccount 123"])
+        XCTAssertEqual(other.name, "Jane Q Doe"); XCTAssertEqual(other.address, "2450 N Oak Ave Apt 4, Springfield, IL 62704")
+    }
+
+    func testRoof() throws {
+        let json = #"{"center":{"latitude":34.0,"longitude":-117.9},"imageryQuality":"HIGH","solarPotential":{"maxArrayPanelsCount":40,"maxArrayAreaMeters2":78.5,"maxSunshineHoursPerYear":1900,"panelHeightMeters":1.879,"panelWidthMeters":1.045,"wholeRoofStats":{"areaMeters2":160,"sunshineQuantiles":[300,700,900,1100,1300,1500,1650,1750,1800,1850,1900]}}}"#
+        let r = try RoofInsight.decode(Data(json.utf8))
+        XCTAssertEqual(RoofInsight.panelAreaMeters2, 1.99693, accuracy: 0.0001)
+        XCTAssertEqual(r.maxPanels, 39); XCTAssertEqual(r.maxKw, 17.94, accuracy: 0.001)
+        XCTAssertEqual(r.shade, .good)                                        // 1750 / 1900
+        XCTAssertEqual(RoofInsight.panels(forKw: 6.54), 15); XCTAssertEqual(RoofInsight.panels(forKw: 4.6), 10)
+        var shady = r; shady.sunshineQuantiles[7] = 1500; XCTAssertEqual(shady.shade, .okay)
+        shady.sunshineQuantiles[7] = 1200; XCTAssertEqual(shady.shade, .bad)
+    }
+
     func fixture(_ name: String) -> URL { Bundle.module.url(forResource: "Fixtures", withExtension: nil)!.appendingPathComponent(name) }
 
     func testTextPDF() throws {
@@ -153,6 +174,7 @@ final class BillRateTests: XCTestCase {
 
     func testPagePictures() throws {
         func image(_ n: String) -> CGImage { CGImageSourceCreateImageAtIndex(CGImageSourceCreateWithURL(fixture(n) as CFURL, nil)!, 0, nil)! }
+        XCTAssertEqual(BillInfo.read([try BillReader.textLines(image("bill-page1.png"))]).address, "100 Main St, Anytown, CA 90000")
         let r = try XCTUnwrap(BillReader.billRate(images: [image("bill-page1.png"), image("bill-page4.png")]))
         print("rate = pictures", r.charges, r.chargesFrom, r.kWh, r.kWhFrom)
         XCTAssertEqual(r.charges, 755.28, accuracy: 0.001); XCTAssertEqual(r.kWh, 1728, accuracy: 0.001)
@@ -198,6 +220,12 @@ final class BillReaderTests: XCTestCase {
         for text in ["Nov 24", "november 2024", "11/24"] { XCTAssertTrue(r.nameMonth(at: 3, text)); XCTAssertEqual(r.months.map(\.label), names, text) }
         r.nameMonth(at: 0, "Jul")                       // a correction keeps the year
         XCTAssertEqual(r.months[0].label, "Jul 2024"); XCTAssertEqual(r.months[12].label, "Jul 2025")
+    }
+    func testScaleCapsBars() throws {
+        var r = try BillReader.read(image("bill.jpg"))
+        r.months[5].exact = nil; r.months[5].y = r.axis.y1 - 40           // dragged above the top of the scale
+        XCTAssertEqual(r.value(r.months[5]) ?? 0, r.axis.v1 ?? -1, accuracy: 0.0001)
+        r.months[5].exact = 60; XCTAssertEqual(r.value(r.months[5]), 60)  // typed stays
     }
     func testTiltedPhoto() throws { check(try BillReader.read(image("tilted.jpg")), bill, within: 0.35) }
     func testPDF() throws { check(try BillReader.read(pdf: CGPDFDocument(url("scan.pdf") as CFURL)!), bill, within: 0.2) }
