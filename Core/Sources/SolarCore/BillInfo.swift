@@ -95,6 +95,8 @@ public struct RoofInsight: Codable, Equatable, Sendable {
     public var sunshineQuantiles: [Double], roofAreaMeters2: Double, imageryQuality: String
     public var latitude: Double, longitude: Double
     public var segments: [Segment]?, spots: [Spot]?, googlePanel: [Double]?
+    /// Roof planes traced from Google's height map, with their panels. Missing when only the basic roof data loaded.
+    public var planes: [Plane]?
 
     public init(maxArrayAreaMeters2: Double, maxPanelsGoogle: Int, maxSunshineHoursPerYear: Double, sunshineQuantiles: [Double], roofAreaMeters2: Double, imageryQuality: String, latitude: Double, longitude: Double) {
         self.maxArrayAreaMeters2 = maxArrayAreaMeters2; self.maxPanelsGoogle = maxPanelsGoogle; self.maxSunshineHoursPerYear = maxSunshineHoursPerYear
@@ -114,6 +116,9 @@ public struct RoofInsight: Codable, Equatable, Sendable {
 
     /// Panels that fit with 1 ft setbacks, lined up with the house. Filled south first, then flat roofs, east, west and north last.
     public var layout: [Placed] {
+        if let planes, !planes.isEmpty {
+            return orderedPlanes.flatMap { p in p.panels.map { Placed(segment: p.segment, corners: $0.map { Corner(latitude: $0[0], longitude: $0[1]) }) } }
+        }
         let key = "\(latitude),\(longitude),\(segments?.count ?? 0),\(spots?.count ?? 0)"
         if let hit = LayoutCache.shared.get(key) { return hit }
         let out = makeLayout()

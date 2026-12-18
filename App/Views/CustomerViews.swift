@@ -87,8 +87,14 @@ struct RoofCard: View {
             Text("Roof").font(.headline)
             if showMap, let c = coordinate ?? session.project.roof.map({ CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) }) {
                 let layout = session.project.roof?.layout ?? []
+                let outlines = session.project.roof?.orderedPlanes ?? []
                 Map(initialPosition: .camera(MapCamera(centerCoordinate: c, distance: 90, heading: 0, pitch: 0))) {
                     if layout.isEmpty { Marker("", coordinate: c) }
+                    ForEach(Array(outlines.enumerated()), id: \.offset) { _, plane in
+                        MapPolygon(coordinates: plane.outlineCorners.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) })
+                            .foregroundStyle(Color.yellow.opacity(0.08))
+                            .stroke(Color.yellow.opacity(0.9), lineWidth: 1.5)
+                    }
                     ForEach(Array(layout.enumerated()), id: \.offset) { i, panel in
                         MapPolygon(coordinates: panel.corners.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) })
                             .foregroundStyle(i < needed ? Color.blue.opacity(0.85) : Color.white.opacity(0.18))
@@ -97,7 +103,9 @@ struct RoofCard: View {
                 }
                 .mapStyle(.imagery).frame(height: 260).clipShape(.rect(cornerRadius: 12)).id("\(c.latitude),\(c.longitude)")
                 if !layout.isEmpty {
-                    Text("Blue: the \(min(needed, layout.count)) panels for this system, sunniest roof first. Outlined: room for more. Every panel sits 1 ft from roof edges and ridges. A mock-up; confirm on site.")
+                    Text(outlines.isEmpty
+                         ? "Blue: the \(min(needed, layout.count)) panels for this system, south roofs first. Outlined: room for more. Every panel sits 1 ft from roof edges and ridges. A mock-up; confirm on site."
+                         : "Yellow: each roof plane. Blue: the \(min(needed, layout.count)) panels for this system, filling south, then east, west and north. Outlined: room for more. Every panel sits 1 ft from edges, ridges, hips and valleys. A mock-up; confirm on site.")
                         .font(.footnote).foregroundStyle(Theme.soft)
                 }
             }
@@ -106,7 +114,7 @@ struct RoofCard: View {
             if let r = session.project.roof {
                 Divider().overlay(Theme.line)
                 row("Roof fits", "\(r.maxPanels) panels, \(r.maxKw.places(2)) kW max")
-                if r.segments != nil { Text("With 1 ft setbacks from edges and ridges. Google counts \(r.maxPanelsGoogle) of its own panels without them.").font(.footnote).foregroundStyle(Theme.soft) }
+                if r.segments != nil { Text(r.planes?.isEmpty == false ? "Traced from Google’s 3D roof data, with 1 ft setbacks. Google counts \(r.maxPanelsGoogle) of its own panels without them." : "With 1 ft setbacks from edges and ridges. Google counts \(r.maxPanelsGoogle) of its own panels without them.").font(.footnote).foregroundStyle(Theme.soft) }
                 row("Shade", "\(r.shade.rawValue), \(Int((r.sunShare * 100).rounded()))% sun")
                 if needed > r.maxPanels { Label("The system needs more panels than the roof fits.", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
                 if r.shade == .bad { Label("Trees or other buildings shade much of the roof.", systemImage: "tree.fill").foregroundStyle(.orange) }
@@ -117,7 +125,7 @@ struct RoofCard: View {
                 Button {
                     if showMap { showMap = false; return }
                     showMap = true
-                    if coordinate == nil && (session.project.roof == nil || (keySet && session.project.roof?.segments == nil)) { Task { await check() } }
+                    if coordinate == nil && (session.project.roof == nil || (keySet && session.project.roof?.planes == nil)) { Task { await check() } }
                 } label: {
                     HStack { if checking { ProgressView() }; Text(showMap ? "Hide roof" : (keySet && session.project.roof == nil ? "Show roof and check shade" : "Show roof")) }
                 }
@@ -131,6 +139,23 @@ struct RoofCard: View {
         .card()
     }
 
+    /// Traces each roof plane from Google's height map and roof mask.
+    private func planes(for roof: RoofInsight, key: String) async -> [RoofInsight.Plane]? {
+        do {
+            let (data, response) = try await URLSession.shared.data(for: roof.layersRequest(key: key))
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+            let layers = try JSONDecoder().decode(RoofInsight.Layers.self, from: data)
+            guard let dr = RoofInsight.fileRequest(layers.dsmUrl, key: key), let mr = RoofInsight.fileRequest(layers.maskUrl, key: key) else { return nil }
+            async let d = URLSession.shared.data(for: dr)
+            async let m = URLSession.shared.data(for: mr)
+            let (dsmData, maskData) = try await (d.0, m.0)
+            let found = try await Task.detached(priority: .userInitiated) {
+                RoofPlanes.find(dsm: try GeoTIFF.read(dsmData), mask: try GeoTIFF.read(maskData), roof: roof)
+            }.value
+            return found.isEmpty ? nil : found
+        } catch { return nil }
+    }
+
     private func row(_ a: String, _ b: String) -> some View { HStack { Text(a); Spacer(); Text(b).fontWeight(.semibold).monospacedDigit().multilineTextAlignment(.trailing) } }
 
     private func check() async {
@@ -142,7 +167,11 @@ struct RoofCard: View {
             guard let key = Keychain.googleKey, !key.isEmpty else { return }
             let (data, response) = try await URLSession.shared.data(for: RoofInsight.request(latitude: c.latitude, longitude: c.longitude, key: key))
             switch (response as? HTTPURLResponse)?.statusCode ?? 0 {
-            case 200: session.project.roof = try RoofInsight.decode(data)
+            case 200:
+                var roof = try RoofInsight.decode(data)
+                session.project.roof = roof
+                if let planes = await planes(for: roof, key: key) { roof.planes = planes; session.project.roof = roof }
+                else { problem = "Roof outlines didn’t load, so panels are placed from Google’s basic roof data." }
             case 404: problem = "Google has no roof data for this address."
             case 400, 403: problem = "Google refused the key. Check that the Solar API is turned on for it and billing is set up."
             default: problem = "Google’s roof data didn’t load. Try again."
@@ -179,7 +208,7 @@ struct SettingsView: View {
                     SecureField(keySet ? "Saved. Paste a new key to replace it." : "Paste your API key", text: $key).textInputAutocapitalization(.never).autocorrectionDisabled()
                     if keySet { Button("Remove key", role: .destructive) { Keychain.setGoogleKey(""); keySet = false } }
                 } header: { Text("Google Solar API key") } footer: {
-                    Text("Used for roof size and shade. Turn on the Solar API and billing in Google Cloud, and limit the key to this app. Google charges per roof lookup. The key is kept in this phone’s keychain.")
+                    Text("Used for roof size and shade. Turn on the Solar API and billing in Google Cloud, and limit the key to this app. Google charges per roof lookup (two requests: roof data and the 3D roof outline). The key is kept in this phone’s keychain.")
                 }
             }
             .navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)

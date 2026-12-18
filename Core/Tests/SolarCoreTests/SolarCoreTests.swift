@@ -259,3 +259,40 @@ final class BillReaderTests: XCTestCase {
         XCTAssertEqual(r.included.count, 12)
     }
 }
+
+final class RoofPlaneTests: XCTestCase {
+    func fixture(_ name: String) -> URL { Bundle.module.url(forResource: "Fixtures", withExtension: nil)!.appendingPathComponent(name) }
+
+    func testGeoTIFF() throws {
+        let a = try GeoTIFF.read(Data(contentsOf: fixture("dsm.tif")))        // deflate, float predictor, tiles
+        let b = try GeoTIFF.read(Data(contentsOf: fixture("dsm-lzw.tif")))    // LZW, float predictor, strips
+        let c = try GeoTIFF.read(Data(contentsOf: fixture("dsm-raw.tif")))    // no compression
+        let m = try GeoTIFF.read(Data(contentsOf: fixture("mask.tif")))       // LZW bytes
+        XCTAssertEqual(a.width, 400); XCTAssertEqual(a.height, 400); XCTAssertEqual(a.epsg, 32611)
+        XCTAssertEqual(a.pixelX, 0.1, accuracy: 1e-9)
+        XCTAssertEqual(a[row: 200, col: 200], 5.808999061584473, accuracy: 1e-6)
+        XCTAssertEqual(a[row: 10, col: 350], 0.20398204028606415, accuracy: 1e-6)
+        XCTAssertEqual(a.values, b.values); XCTAssertEqual(a.values, c.values)
+        XCTAssertEqual(m.values.filter { $0 > 0 }.count, 17397)
+        let (la, lo) = a.latLng(col: 200, row: 200)
+        XCTAssertEqual(la, 34.0, accuracy: 2e-6); XCTAssertEqual(lo, -118.0, accuracy: 2e-6)
+    }
+
+    func testPlanes() throws {
+        var roof = try RoofInsight.decode(Data(contentsOf: fixture("house.json")))
+        let dsm = try GeoTIFF.read(Data(contentsOf: fixture("dsm.tif"))), mask = try GeoTIFF.read(Data(contentsOf: fixture("mask.tif")))
+        let start = Date()
+        roof.planes = RoofPlanes.find(dsm: dsm, mask: mask, roof: roof)
+        let planes = roof.orderedPlanes
+        print("planes = \(planes.map { "\($0.segment):\($0.panels.count)/\($0.outline.count)pts" }) total \(roof.layout.count) in \(Date().timeIntervalSince(start))s")
+        XCTAssertEqual(planes.count, 6)
+        XCTAssertEqual(planes.first?.segment, 0, "south plane first")
+        XCTAssertGreaterThanOrEqual(planes.first(where: { $0.segment == 0 })?.panels.count ?? 0, 11, "south maxed out around the vent")
+        XCTAssertTrue((34...46).contains(roof.layout.count), "\(roof.layout.count)")
+        XCTAssertEqual(roof.maxPanels, roof.layout.count)
+        XCTAssertTrue(planes.allSatisfy { $0.outline.count >= 3 })
+        // Saved quotes keep the planes
+        let again = try JSONDecoder().decode(RoofInsight.self, from: JSONEncoder().encode(roof))
+        XCTAssertEqual(again.layout.count, roof.layout.count)
+    }
+}
