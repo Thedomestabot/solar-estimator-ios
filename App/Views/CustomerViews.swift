@@ -79,6 +79,7 @@ struct RoofCard: View {
     @State private var checking = false
     @State private var problem: String?
     @State private var showMap = false
+    @State private var details: String?
     @AppStorage("googleKeySet") private var keySet = false
 
     var body: some View {
@@ -121,6 +122,10 @@ struct RoofCard: View {
                 Text("From Google’s \(r.imageryQuality.lowercased()) quality imagery. Confirm on site.").font(.footnote).foregroundStyle(Theme.soft)
             }
             if let problem { Text(problem).font(.subheadline).foregroundStyle(.orange) }
+            if let details {
+                Text(details).font(.caption.monospaced()).foregroundStyle(Theme.soft).textSelection(.enabled)
+                Button("Copy details") { UIPasteboard.general.string = "Solar Estimator \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""): \(details)" }.font(.footnote)
+            }
             if !session.project.serviceAddress.isEmpty {
                 Button {
                     if showMap { showMap = false; return }
@@ -139,21 +144,37 @@ struct RoofCard: View {
         .card()
     }
 
-    /// Traces each roof plane from Google's height map and roof mask.
-    private func planes(for roof: RoofInsight, key: String) async -> [RoofInsight.Plane]? {
-        do {
-            let (data, response) = try await URLSession.shared.data(for: roof.layersRequest(key: key))
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
-            let layers = try JSONDecoder().decode(RoofInsight.Layers.self, from: data)
-            guard let dr = RoofInsight.fileRequest(layers.dsmUrl, key: key), let mr = RoofInsight.fileRequest(layers.maskUrl, key: key) else { return nil }
-            async let d = URLSession.shared.data(for: dr)
-            async let m = URLSession.shared.data(for: mr)
-            let (dsmData, maskData) = try await (d.0, m.0)
-            let found = try await Task.detached(priority: .userInitiated) {
-                RoofPlanes.find(dsm: try GeoTIFF.read(dsmData), mask: try GeoTIFF.read(maskData), roof: roof)
-            }.value
-            return found.isEmpty ? nil : found
-        } catch { return nil }
+    struct Trouble: Error { let text: String }
+
+    /// Traces each roof plane from Google's height map and roof mask. Throws what went wrong, step by step.
+    private func planes(for roof: RoofInsight, key: String) async throws -> [RoofInsight.Plane] {
+        func get(_ r: URLRequest, _ what: String) async throws -> Data {
+            let data: Data, response: URLResponse
+            do { (data, response) = try await URLSession.shared.data(for: r) } catch { throw Trouble(text: "\(what): no connection (\(error.localizedDescription))") }
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard code == 200 else {
+                let msg = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]).flatMap { ($0["error"] as? [String: Any])?["message"] as? String } ?? String(decoding: data.prefix(200), as: UTF8.self)
+                throw Trouble(text: "\(what): Google said \(code). \(msg)")
+            }
+            return data
+        }
+        let json = try await get(roof.layersRequest(key: key), "3D roof data")
+        guard let layers = try? JSONDecoder().decode(RoofInsight.Layers.self, from: json) else { throw Trouble(text: "3D roof data: no height map in Google’s answer") }
+        guard let dr = RoofInsight.fileRequest(layers.dsmUrl, key: key), let mr = RoofInsight.fileRequest(layers.maskUrl, key: key) else { throw Trouble(text: "3D roof data: bad file links") }
+        async let d = get(dr, "Height map")
+        async let m = get(mr, "Roof mask")
+        let (dsmData, maskData) = try await (d, m)
+        return try await Task.detached(priority: .userInitiated) {
+            let dsm: GeoGrid, mask: GeoGrid
+            do { dsm = try GeoTIFF.read(dsmData) } catch { throw Trouble(text: "Height map couldn’t be read: \(error) (\(dsmData.count) bytes, starts \(dsmData.prefix(4).map { String(format: "%02X", $0) }.joined()))") }
+            do { mask = try GeoTIFF.read(maskData) } catch { throw Trouble(text: "Roof mask couldn’t be read: \(error) (\(maskData.count) bytes)") }
+            let found = RoofPlanes.find(dsm: dsm, mask: mask, roof: roof)
+            guard !found.isEmpty else {
+                let roofPx = mask.values.filter { $0 > 0 }.count
+                throw Trouble(text: "No roof planes matched. Height map \(dsm.about); mask \(mask.about), \(roofPx) roof pixels; \(roof.segments?.count ?? 0) Google sections; first pixel at \(dsm.latLng(col: 0, row: 0)), house at \(roof.latitude), \(roof.longitude)")
+            }
+            return found
+        }.value
     }
 
     private func row(_ a: String, _ b: String) -> some View { HStack { Text(a); Spacer(); Text(b).fontWeight(.semibold).monospacedDigit().multilineTextAlignment(.trailing) } }
@@ -170,8 +191,9 @@ struct RoofCard: View {
             case 200:
                 var roof = try RoofInsight.decode(data)
                 session.project.roof = roof
-                if let planes = await planes(for: roof, key: key) { roof.planes = planes; session.project.roof = roof }
-                else { problem = "Roof outlines didn’t load, so panels are placed from Google’s basic roof data." }
+                do { roof.planes = try await planes(for: roof, key: key); session.project.roof = roof; details = nil }
+                catch let t as Trouble { problem = "Roof outlines didn’t load, so panels are placed from Google’s basic roof data."; details = t.text.replacingOccurrences(of: key, with: "•••") }
+                catch { problem = "Roof outlines didn’t load."; details = "\(error)" }
             case 404: problem = "Google has no roof data for this address."
             case 400, 403: problem = "Google refused the key. Check that the Solar API is turned on for it and billing is set up."
             default: problem = "Google’s roof data didn’t load. Try again."

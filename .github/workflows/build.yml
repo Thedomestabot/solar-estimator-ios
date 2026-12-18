@@ -22,7 +22,7 @@ jobs:
       - name: Build for iPhone
         run: |
           set -o pipefail
-          xcodebuild -project SolarEstimator.xcodeproj -scheme SolarEstimator -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO MARKETING_VERSION=1.11 CURRENT_PROJECT_VERSION=${{ github.run_number }} build > build.log 2>&1 || { grep -E "error:|warning: unre" build.log | sort -u | head -40; exit 1; }
+          xcodebuild -project SolarEstimator.xcodeproj -scheme SolarEstimator -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO MARKETING_VERSION=1.12 CURRENT_PROJECT_VERSION=${{ github.run_number }} build > build.log 2>&1 || { grep -E "error:|warning: unre" build.log | sort -u | head -40; exit 1; }
           mkdir Payload && cp -r build/Build/Products/Release-iphoneos/SolarEstimator.app Payload/
           zip -qry SolarEstimator.ipa Payload && ls -la SolarEstimator.ipa
       - uses: actions/upload-artifact@v4

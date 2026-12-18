@@ -1,4 +1,8 @@
 import Foundation
+#if canImport(ImageIO)
+import ImageIO
+import CoreGraphics
+#endif
 
 /// One band of a GeoTIFF from Google's Solar API: the roof mask or the height map.
 public struct GeoGrid: Sendable {
@@ -8,6 +12,8 @@ public struct GeoGrid: Sendable {
     public var originX: Double, originY: Double, pixelX: Double, pixelY: Double
     /// EPSG code: 326zz / 327zz for UTM, 4326 for plain latitude and longitude.
     public var epsg: Int
+    /// What the file was, for trouble reports.
+    public var about: String = ""
 
     public subscript(row: Int, col: Int) -> Float { values[row * width + col] }
 
@@ -42,27 +48,31 @@ public enum GeoTIFF {
             for i in 0..<8 { let byte = UInt64(b[o + (little ? 7 - i : i)]); v = v << 8 | byte }
             return v
         }
-        guard u16(2) == 42 else { throw GeoTIFFError.unsupported("BigTIFF") }
-        let ifd = u32(4)
+        let big = u16(2) == 43
+        guard big || u16(2) == 42 else { throw GeoTIFFError.notTIFF }
+        let ifd = big ? Int(u64(8)) : u32(4)
+        guard ifd > 0, ifd < b.count else { throw GeoTIFFError.damaged }
         var tags: [Int: [Double]] = [:]
-        let count = u16(ifd)
+        let count = big ? Int(u64(ifd)) : u16(ifd)
+        let entry = big ? 20 : 12, first = ifd + (big ? 8 : 2), inline = big ? 8 : 4
         for e in 0..<count {
-            let at = ifd + 2 + e * 12
-            let tag = u16(at), type = u16(at + 2), n = u32(at + 4)
-            let size: Int = [1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8, 16: 8][type] ?? 1
-            let start = n * size <= 4 ? at + 8 : u32(at + 8)
-            guard start + n * size <= b.count else { throw GeoTIFFError.damaged }
+            let at = first + e * entry
+            let tag = u16(at), type = u16(at + 2), n = big ? Int(u64(at + 4)) : u32(at + 4)
+            let size: Int = [1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8, 16: 8, 17: 8, 18: 8][type] ?? 1
+            let valueAt = at + (big ? 12 : 8)
+            let start = n * size <= inline ? valueAt : (big ? Int(u64(valueAt)) : u32(valueAt))
+            guard n < 10_000_000, start + n * size <= b.count else { throw GeoTIFFError.damaged }
             var out: [Double] = []
             out.reserveCapacity(n)
             for i in 0..<n {
                 let o = start + i * size
                 switch type {
                 case 3, 8: out.append(Double(u16(o)))
-                case 4, 9: out.append(Double(u32(o)))
+                case 4, 9, 13: out.append(Double(u32(o)))
                 case 5: out.append(Double(u32(o)) / Double(max(1, u32(o + 4))))
                 case 11: out.append(Double(Float(bitPattern: UInt32(u32(o)))))
                 case 12: out.append(Double(bitPattern: u64(o)))
-                case 16: out.append(Double(u64(o)))
+                case 16, 17, 18: out.append(Double(u64(o)))
                 default: out.append(Double(b[o]))
                 }
             }
@@ -74,7 +84,71 @@ public enum GeoTIFF {
         guard width > 0, height > 0 else { throw GeoTIFFError.damaged }
         guard tag(284, 1) == 1 || spp == 1 else { throw GeoTIFFError.unsupported("planar") }
         let bytes = bits / 8
-        guard bytes >= 1 else { throw GeoTIFFError.unsupported("\(bits) bits") }
+        let geo = place(tags)
+        let about = "\(width)×\(height), \(bits) bit, format \(format), compression \(compression), predictor \(predictor), \(tags[322] != nil ? "tiles" : "strips"), EPSG \(geo.epsg)"
+        do {
+            guard bytes >= 1 else { throw GeoTIFFError.unsupported("\(bits) bit") }
+            let values = try pixels(b, tags: tags, little: little, width: width, height: height, bits: bits, compression: compression, spp: spp, predictor: predictor, format: format)
+            return GeoGrid(width: width, height: height, values: values, originX: geo.ox, originY: geo.oy, pixelX: geo.px, pixelY: geo.py, epsg: geo.epsg, about: about)
+        } catch {
+            if let values = systemPixels(data, width: width, height: height) {
+                return GeoGrid(width: width, height: height, values: values, originX: geo.ox, originY: geo.oy, pixelX: geo.px, pixelY: geo.py, epsg: geo.epsg, about: about + ", system reader")
+            }
+            throw GeoTIFFError.unsupported(about)
+        }
+    }
+
+    static func place(_ tags: [Int: [Double]]) -> (ox: Double, oy: Double, px: Double, py: Double, epsg: Int) {
+        var epsg = 0
+        if let keys = tags[34735], keys.count >= 4 {
+            let n = Int(keys[3])
+            for i in 0..<n where 4 + i * 4 + 3 < keys.count {
+                let id = Int(keys[4 + i * 4]), value = Int(keys[4 + i * 4 + 3])
+                if id == 3072 { epsg = value } else if id == 2048 && epsg == 0 { epsg = value }
+            }
+        }
+        if let m = tags[34264], m.count >= 8 { return (m[3], m[7], m[0], -m[5], epsg) }   // ModelTransformation
+        let scale = tags[33550] ?? [1, 1], tie = tags[33922] ?? [0, 0, 0, 0, 0, 0]
+        let px = scale.first ?? 1, py = scale.count > 1 ? scale[1] : px
+        let ox = (tie.count > 3 ? tie[3] : 0) - (tie.first ?? 0) * px
+        let oy = (tie.count > 4 ? tie[4] : 0) + (tie.count > 1 ? tie[1] : 0) * py
+        return (ox, oy, px, py, epsg)
+    }
+
+    static func systemPixels(_ data: Data, width: Int, height: Int) -> [Float]? {
+        #if canImport(ImageIO)
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil), let img = CGImageSourceCreateImageAtIndex(src, 0, nil),
+              img.width == width, img.height == height, let raw = img.dataProvider?.data as Data? else { return nil }
+        let bytes = [UInt8](raw), bpc = img.bitsPerComponent, bpp = img.bitsPerPixel, row = img.bytesPerRow
+        let float = img.bitmapInfo.contains(.floatComponents)
+        let little = img.bitmapInfo.contains(.byteOrder32Little) || img.bitmapInfo.contains(.byteOrder16Little)
+        var out = [Float](repeating: 0, count: width * height)
+        for y in 0..<height {
+            for x in 0..<width {
+                let o = y * row + x * bpp / 8
+                switch bpc {
+                case 1: out[y * width + x] = Float((bytes[y * row + x / 8] >> (7 - UInt8(x % 8))) & 1)
+                case 8: out[y * width + x] = Float(bytes[o])
+                case 16:
+                    let v = little ? UInt16(bytes[o]) | UInt16(bytes[o + 1]) << 8 : UInt16(bytes[o]) << 8 | UInt16(bytes[o + 1])
+                    out[y * width + x] = Float(v)
+                case 32:
+                    var u: UInt32 = 0
+                    for k in 0..<4 { u = u << 8 | UInt32(bytes[o + (little ? 3 - k : k)]) }
+                    out[y * width + x] = float ? Float(bitPattern: u) : Float(u)
+                default: return nil
+                }
+            }
+        }
+        return out
+        #else
+        return nil
+        #endif
+    }
+
+    static func pixels(_ b: [UInt8], tags: [Int: [Double]], little: Bool, width: Int, height: Int, bits: Int, compression: Int, spp: Int, predictor: Int, format: Int) throws -> [Float] {
+        func tag(_ t: Int, _ d: Double = 0) -> Int { Int(tags[t]?.first ?? d) }
+        let bytes = bits / 8
 
         // Pieces: strips or tiles
         let tiled = tags[322] != nil
@@ -118,19 +192,7 @@ public enum GeoTIFF {
         }
         }
 
-        let scale = tags[33550] ?? [1, 1], tie = tags[33922] ?? [0, 0, 0, 0, 0, 0]
-        var epsg = 0
-        if let keys = tags[34735], keys.count >= 4 {
-            let n = Int(keys[3])
-            for i in 0..<n where 4 + i * 4 + 3 < keys.count {
-                let id = Int(keys[4 + i * 4]), value = Int(keys[4 + i * 4 + 3])
-                if id == 3072 { epsg = value } else if id == 2048 && epsg == 0 { epsg = value }
-            }
-        }
-        let px = scale.first ?? 1, py = scale.count > 1 ? scale[1] : px
-        let ox = (tie.count > 3 ? tie[3] : 0) - (tie.first ?? 0) * px
-        let oy = (tie.count > 4 ? tie[4] : 0) + (tie.count > 1 ? tie[1] : 0) * py
-        return GeoGrid(width: width, height: height, values: values, originX: ox, originY: oy, pixelX: px, pixelY: py, epsg: epsg)
+        return values
     }
 
     static func sample(_ line: [UInt8], _ at: Int, _ bytes: Int, _ format: Int, _ little: Bool) -> Float {
