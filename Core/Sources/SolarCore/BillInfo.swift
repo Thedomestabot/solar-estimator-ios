@@ -44,7 +44,7 @@ public struct BillInfo: Codable, Equatable, Sendable {
         return info
     }
 
-    static let notNames = ["account", "service", "customer", "bill", "amount", "due", "date", "statement", "stmt", "box", "edison", "energy", "electric", "power", "gas", "utility", "payment", "page", "total", "your", "please", "pay"]
+    static let notNames = ["account", "service", "customer service", "customer name", "bill", "billing", "correction", "amount", "due", "date", "statement", "stmt", "box", "edison", "energy", "electric", "power", "gas", "utility", "payment", "page", "total", "your", "please", "pay"]
     static func looksLikeName(_ s: String) -> Bool {
         let t = s.trimmingCharacters(in: .whitespaces)
         guard t.range(of: #"^[A-Za-z][A-Za-z .,'\-&]{2,60}$"#, options: .regularExpression) != nil, t.split(whereSeparator: { $0 == " " || $0 == "," }).count >= 2 else { return false }
