@@ -21,6 +21,8 @@ public struct Word: Sendable {
 /// Maps pixel height to value.
 public struct Axis: Codable, Equatable, Sendable {
     public var y0: Double, y1: Double, v0 = 0.0, v1: Double?
+    /// The top number marks the graph's ceiling (no bar reaches past it), as on utility bills.
+    public var capped = false
     public func value(at y: Double) -> Double? { v1.map { max(0, v0 + (y0 - y) / (y0 - y1) * ($0 - v0)) } }
 }
 

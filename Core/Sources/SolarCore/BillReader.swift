@@ -25,7 +25,7 @@ public struct BillReading: @unchecked Sendable {
     public var info = BillInfo()
 
     /// A bar measured off the graph never goes past the top of the scale. Amounts printed on the bill or typed are kept as they are.
-    public func value(_ m: MonthUsage) -> Double? { m.exact ?? axis.value(at: m.y).map { v in axis.v1.map { min(v, max($0, axis.v0)) } ?? v } }
+    public func value(_ m: MonthUsage) -> Double? { m.exact ?? axis.value(at: m.y).map { v in axis.capped ? axis.v1.map { min(v, max($0, axis.v0)) } ?? v : v } }
     public var monthsUnread: Bool { months.allSatisfy { $0.label.hasPrefix("Bar ") } }
 
     /// Names one bar from typed text such as "nov", "Nov 24" or "11/24", then fills in every other bar around it.
@@ -198,6 +198,7 @@ public enum BillReader {
         var months = r.chart.bars.map { MonthUsage(label: $0.label, x: $0.x - view.minX, width: Double($0.x1 - $0.x0), y: $0.y - view.minY, exact: $0.printed) }
         skipRepeat(&months, newestFirst: r.newestFirst)
         var axis = r.axis
+        axis.capped = axis.v1 != nil && axis.y1 <= (r.chart.bars.map(\.y).min() ?? 0) + 3
         axis.y0 -= view.minY; axis.y1 -= view.minY
         let concern: BillReading.Concern = axis.v1 == nil ? .noScale : r.conflict ? .scaleConflict
             : r.checks < 2 && !r.fromPrinted ? .oneScaleNumber : months.count < 12 ? .fewBars : .none

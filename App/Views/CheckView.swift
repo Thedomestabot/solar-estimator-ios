@@ -96,7 +96,7 @@ struct CheckView: View {
     }
 
     private func graph(_ r: Binding<BillReading>) -> some View {
-        let topY = r.wrappedValue.axis.v1 == nil ? 0 : r.wrappedValue.axis.y1
+        let topY = r.wrappedValue.axis.capped && r.wrappedValue.axis.v1 != nil ? r.wrappedValue.axis.y1 : 0
         let size = CGSize(width: r.wrappedValue.picture.width, height: r.wrappedValue.picture.height)
         return VStack(alignment: .leading, spacing: 10) {
             GeometryReader { g in

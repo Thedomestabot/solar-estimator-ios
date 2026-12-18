@@ -223,6 +223,7 @@ final class BillReaderTests: XCTestCase {
     }
     func testScaleCapsBars() throws {
         var r = try BillReader.read(image("bill.jpg"))
+        XCTAssertTrue(r.axis.capped); XCTAssertFalse(try BillReader.read(image("color.png")).axis.capped)
         r.months[5].exact = nil; r.months[5].y = r.axis.y1 - 40           // dragged above the top of the scale
         XCTAssertEqual(r.value(r.months[5]) ?? 0, r.axis.v1 ?? -1, accuracy: 0.0001)
         r.months[5].exact = 60; XCTAssertEqual(r.value(r.months[5]), 60)  // typed stays

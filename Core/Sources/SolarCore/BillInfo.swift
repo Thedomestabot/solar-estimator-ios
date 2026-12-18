@@ -36,7 +36,8 @@ public struct BillInfo: Codable, Equatable, Sendable {
         var info = BillInfo()
         let mailing = address(c, from: 0)
         if let label = c.firstIndex(where: { $0.range(of: "service address", options: .caseInsensitive) != nil }), var service = address(c, from: label) {
-            if service.zip.isEmpty, let m = mailing, m.street.lowercased() == service.street.lowercased() { service.zip = m.zip }
+            // The same street as the mailing address: its city line is the cleaner one and has the ZIP
+            if let m = mailing, m.street.lowercased() == service.street.lowercased() { service = m }
             info.address = format(service)
         } else if let m = mailing { info.address = format(m) }
         // "LAST, FIRST / Page 1 of 6", else the line just above the mailing street
