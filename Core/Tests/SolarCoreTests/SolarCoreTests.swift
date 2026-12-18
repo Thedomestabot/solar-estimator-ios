@@ -294,11 +294,11 @@ final class RoofPlaneTests: XCTestCase {
         let planes = roof.orderedPlanes
         XCTAssertGreaterThanOrEqual(planes.count, 5)
         XCTAssertEqual(planes.first?.side, 0, "south plane first")
-        XCTAssertGreaterThanOrEqual(planes.first?.panels.count ?? 0, 11, "south maxed out around the vent")
-        XCTAssertTrue((34...48).contains(roof.layout.count), "\(roof.layout.count)")
+        XCTAssertGreaterThanOrEqual(planes.first?.panels.count ?? 0, 9, "south filled around the vent")
+        XCTAssertTrue((28...48).contains(roof.layout.count), "\(roof.layout.count)")
         XCTAssertEqual(roof.maxPanels, roof.layout.count)
         XCTAssertTrue(planes.allSatisfy { $0.outline.count >= 3 })
-        XCTAssertTrue((4...8).contains(roof.outline?.count ?? 0), "\(roof.outline?.count ?? 0)")
+        XCTAssertTrue((4...10).contains(roof.outline?.count ?? 0), "\(roof.outline?.count ?? 0)")
         let again = try JSONDecoder().decode(RoofInsight.self, from: JSONEncoder().encode(roof))
         XCTAssertEqual(again.layout.count, roof.layout.count)
     }

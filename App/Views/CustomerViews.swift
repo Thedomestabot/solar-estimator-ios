@@ -80,6 +80,7 @@ struct RoofCard: View {
     @State private var problem: String?
     @State private var showMap = false
     @State private var details: String?
+    @State private var roofFiles: [URL] = []
     @AppStorage("googleKeySet") private var keySet = false
 
     var body: some View {
@@ -140,7 +141,11 @@ struct RoofCard: View {
                 }
                 .buttonStyle(QuietButton()).disabled(checking)
                 if showMap && keySet && session.project.roof != nil {
-                    Button("Check roof again") { Task { await check() } }.font(.footnote).disabled(checking)
+                    HStack {
+                        Button("Check roof again") { Task { await check() } }.disabled(checking)
+                        Spacer()
+                        if !roofFiles.isEmpty { ShareLink("Send roof files", items: roofFiles) }
+                    }.font(.footnote)
                 }
                 if !keySet { Text("Roof size and shade need a Google Solar API key. Add one in Settings on the home screen.").font(.footnote).foregroundStyle(Theme.soft) }
             }
@@ -168,6 +173,10 @@ struct RoofCard: View {
         async let d = get(dr, "Height map")
         async let m = get(mr, "Roof mask")
         let (dsmData, maskData) = try await (d, m)
+        let dir = FileManager.default.temporaryDirectory
+        let files = [dir.appendingPathComponent("roof-height.tif"), dir.appendingPathComponent("roof-mask.tif")]
+        try? dsmData.write(to: files[0]); try? maskData.write(to: files[1])
+        await MainActor.run { roofFiles = files }
         return try await Task.detached(priority: .userInitiated) {
             let dsm: GeoGrid, mask: GeoGrid
             do { dsm = try GeoTIFF.read(dsmData) } catch { throw Trouble(text: "Height map couldn’t be read: \(error) (\(dsmData.count) bytes, starts \(dsmData.prefix(4).map { String(format: "%02X", $0) }.joined()))") }
