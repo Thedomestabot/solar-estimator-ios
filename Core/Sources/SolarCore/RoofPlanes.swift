@@ -216,7 +216,7 @@ public enum RoofPlanes {
         // 3. Grow flat regions from the smoothest spots
         var label = [Int](repeating: 0, count: w * h)
         var params: [Int: (Double, Double, Double)] = [:]
-        let cosA = cos(10 * .pi / 180), minPx = Int(2.0 / (px * px))
+        let cosA: Double = cos(10 * Double.pi / 180), minPx = Int(2.0 / (px * px))
         var next = 1
         for seed in dev.indices.filter({ dev[$0] <= 3 }).sorted(by: { dev[$0] < dev[$1] }) where label[seed] == 0 {
             let id = next
@@ -278,7 +278,7 @@ public enum RoofPlanes {
                 let a = key / 100_000, b = key % 100_000
                 guard let pa = params[a], let pb = params[b] else { continue }
                 let na = normal(pa), nb = normal(pb)
-                guard na.0 * nb.0 + na.1 * nb.1 + na.2 * nb.2 > cos(6 * .pi / 180) else { continue }
+                guard na.0 * nb.0 + na.1 * nb.1 + na.2 * nb.2 > cos(6 * Double.pi / 180) else { continue }
                 let both = label.indices.filter { label[$0] == a || label[$0] == b }
                 var err = 0.0
                 for i in both { err += abs(z[i] - (pa.0 * xm[i] + pa.1 * ym[i] + pa.2)) }
