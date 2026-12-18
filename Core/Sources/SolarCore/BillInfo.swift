@@ -160,19 +160,35 @@ public struct RoofInsight: Codable, Equatable, Sendable {
             var best: [Placed] = []
             for angle in s.pitch >= 5 ? [snap(s.azimuth)] : [axis, axis + 90] {
                 let t = angle * .pi / 180, r = (cos(t), -sin(t)), d = (sin(t), cos(t))
-                func ground(_ u: Double, _ v: Double) -> (Double, Double) { (c.0 + u * r.0 + v * k * d.0, c.1 + u * r.1 + v * k * d.1) }
+                func ground(_ u: Double, _ v: Double) -> (Double, Double) {
+                    let g: Double = v * k
+                    let x: Double = c.0 + u * r.0 + g * d.0
+                    let y: Double = c.1 + u * r.1 + g * d.1
+                    return (x, y)
+                }
                 func roof(_ p: (Double, Double)) -> (Double, Double) { let x = p.0 - c.0, y = p.1 - c.1; return (x * r.0 + y * r.1, (x * d.0 + y * d.1) / k) }
                 // Where Google put panels, in this roof's own axes
                 var pts: [(Double, Double)] = []
-                for f in feet { for su in [-1.0, 1], sv in [-1.0, 1] { pts.append(roof((f.0 + su * f.2 / 2 * tr.0 + sv * f.3 / 2 * k * td.0, f.1 + su * f.2 / 2 * tr.1 + sv * f.3 / 2 * k * td.1))) } }
+                for f in feet {
+                    for su in [-1.0, 1] {
+                        for sv in [-1.0, 1] {
+                            let along = su * f.2 / 2, down = sv * f.3 / 2 * k
+                            let gx: Double = f.0 + along * tr.0 + down * td.0
+                            let gy: Double = f.1 + along * tr.1 + down * td.1
+                            pts.append(roof((gx, gy)))
+                        }
+                    }
+                }
                 let u0 = pts.map(\.0).min()! - 1, u1 = pts.map(\.0).max()! + 1, v0 = pts.map(\.1).min()! - 1, v1 = pts.map(\.1).max()! + 1
                 let nu = Int((u1 - u0) / cell) + 1, nv = Int((v1 - v0) / cell) + 1
                 var m = [Bool](repeating: false, count: nu * nv)
                 for iu in 0..<nu { for iv in 0..<nv {
                     let g = ground(u0 + Double(iu) * cell, v0 + Double(iv) * cell)
                     m[iu * nv + iv] = feet.contains { f in
-                        let dx = g.0 - f.0, dy = g.1 - f.1
-                        return abs(dx * tr.0 + dy * tr.1) <= f.2 / 2 && abs((dx * td.0 + dy * td.1) / k) <= f.3 / 2
+                        let dx: Double = g.0 - f.0, dy: Double = g.1 - f.1
+                        let along: Double = dx * tr.0 + dy * tr.1
+                        let down: Double = (dx * td.0 + dy * td.1) / k
+                        return abs(along) <= f.2 / 2 && abs(down) <= f.3 / 2
                     }
                 } }
                 // Join the gaps between Google's panels, reach toward the roof edge, stay inside the roof section
@@ -184,13 +200,21 @@ public struct RoofInsight: Codable, Equatable, Sendable {
                     if g.0 < box0.0 || g.0 > box1.0 || g.1 < box0.1 || g.1 > box1.1 { m[iu * nv + iv] = false }
                 } }
                 var sum = [Int](repeating: 0, count: (nu + 1) * (nv + 1))
-                for iu in 0..<nu { for iv in 0..<nv { sum[(iu + 1) * (nv + 1) + iv + 1] = (m[iu * nv + iv] ? 1 : 0) + sum[iu * (nv + 1) + iv + 1] + sum[(iu + 1) * (nv + 1) + iv] - sum[iu * (nv + 1) + iv] } }
+                let w = nv + 1
+                for iu in 0..<nu {
+                    for iv in 0..<nv {
+                        let here = m[iu * nv + iv] ? 1 : 0
+                        let up = sum[iu * w + iv + 1], left = sum[(iu + 1) * w + iv], both = sum[iu * w + iv]
+                        sum[(iu + 1) * w + iv + 1] = here + up + left - both
+                    }
+                }
                 func clear(_ u: Double, _ v: Double, _ a: Double, _ b: Double) -> Bool {
                     let i0 = Int(((u - sb - u0) / cell).rounded()), i1 = Int(((u + a + sb - u0) / cell).rounded())
                     let j0 = Int(((v - sb - v0) / cell).rounded()), j1 = Int(((v + b + sb - v0) / cell).rounded())
                     guard i0 >= 0, j0 >= 0, i1 < nu, j1 < nv else { return false }
                     let n = (i1 - i0 + 1) * (j1 - j0 + 1)
-                    let got = sum[(i1 + 1) * (nv + 1) + j1 + 1] - sum[i0 * (nv + 1) + j1 + 1] - sum[(i1 + 1) * (nv + 1) + j0] + sum[i0 * (nv + 1) + j0]
+                    let all = sum[(i1 + 1) * w + j1 + 1], top = sum[i0 * w + j1 + 1], side = sum[(i1 + 1) * w + j0], both = sum[i0 * w + j0]
+                    let got = all - top - side + both
                     return Double(got) >= Double(n) * 0.995
                 }
                 // Try every grid offset and both panel turns; keep the one that fits the most
@@ -224,9 +248,11 @@ public struct RoofInsight: Codable, Equatable, Sendable {
         for _ in 0..<steps {
             var next = cur
             for iu in 0..<nu { for iv in 0..<nv where cur[iu * nv + iv] != set {
-                let near = [(iu - 1, iv), (iu + 1, iv), (iu, iv - 1), (iu, iv + 1)].contains { a, b in
-                    a < 0 || b < 0 || a >= nu || b >= nv ? !set : cur[a * nv + b] == set
+                func at(_ a: Int, _ b: Int) -> Bool {
+                    if a < 0 || b < 0 || a >= nu || b >= nv { return !set }
+                    return cur[a * nv + b] == set
                 }
+                let near = at(iu - 1, iv) || at(iu + 1, iv) || at(iu, iv - 1) || at(iu, iv + 1)
                 if near { next[iu * nv + iv] = set }
             } }
             cur = next
