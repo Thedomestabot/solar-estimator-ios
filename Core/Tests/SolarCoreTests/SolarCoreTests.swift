@@ -270,8 +270,8 @@ final class RoofPlaneTests: XCTestCase {
         let m = try GeoTIFF.read(Data(contentsOf: fixture("mask.tif")))       // LZW bytes
         XCTAssertEqual(a.width, 400); XCTAssertEqual(a.height, 400); XCTAssertEqual(a.epsg, 32611)
         XCTAssertEqual(a.pixelX, 0.1, accuracy: 1e-9)
-        XCTAssertEqual(a[row: 200, col: 200], 5.808999061584473, accuracy: 1e-6)
-        XCTAssertEqual(a[row: 10, col: 350], 0.20398204028606415, accuracy: 1e-6)
+        XCTAssertEqual(a[200, 200], 5.808999061584473, accuracy: 1e-6)
+        XCTAssertEqual(a[10, 350], 0.20398204028606415, accuracy: 1e-6)
         XCTAssertEqual(a.values, b.values); XCTAssertEqual(a.values, c.values)
         XCTAssertEqual(m.values.filter { $0 > 0 }.count, 17397)
         let (la, lo) = a.latLng(col: 200, row: 200)
