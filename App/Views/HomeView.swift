@@ -124,11 +124,7 @@ struct HomeView: View {
         if scoped { url.stopAccessingSecurityScopedResource() }
         guard let data else { problem = "That file could not be opened."; return }
         read {
-            if let provider = CGDataProvider(data: data as CFData), data.prefix(5) == Data("%PDF-".utf8) {
-                guard let pdf = CGPDFDocument(provider) else { throw BillReaderError.unreadable }
-                if pdf.isEncrypted && !pdf.isUnlocked { throw LockedPDF() }
-                return try BillReader.read(pdf: pdf)
-            }
+            if data.prefix(5) == Data("%PDF-".utf8) { return try BillReader.read(pdfData: data) }
             guard let image = UIImage(data: data) else { throw BillReaderError.unreadable }
             return try BillReader.read(image.upright())
         }
@@ -152,6 +148,7 @@ struct HomeView: View {
         let name = CommandLine.arguments[i + 1]
         guard name != "home", let r = try? await Task.detached(operation: { try BillReader.read(SampleBill.image()) }).value else { return }
         var shown = r
+        if name == "check" { shown.billRate = BillRate(charges: 755.28, kWh: 1728, chargesFrom: "\"Your new charges\" on page 1", kWhFrom: "total kWh used") }
         if name == "months" { for i in shown.months.indices { shown.months[i].label = "Bar \(i + 1)" } }
         session.start(shown)
         if name == "check" || name == "months" { return }
@@ -162,7 +159,6 @@ struct HomeView: View {
     }
 }
 
-struct LockedPDF: LocalizedError { var errorDescription: String? { "That PDF has a password. Take a screenshot of the graph instead." } }
 
 extension UIImage {
     /// Pixels with the photo's rotation applied.

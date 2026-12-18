@@ -89,15 +89,7 @@ struct SystemView: View {
                 Divider().overlay(Theme.line)
                 amount("Price each", $session.project.nodePrice)
                 amount("Monthly income each", $session.project.nodeIncome)
-                Text(session.project.nodeIncomeGuaranteed ? "Guaranteed minimum of $400 a month per node." : "$400 is guaranteed. Anything above it is shown as an estimate.").font(.subheadline).foregroundStyle(Theme.soft)
-                HStack { Text("Guaranteed by"); TextField("Company name", text: $session.project.nodeGuarantor).multilineTextAlignment(.trailing) }
-                HStack {
-                    Text("Guaranteed for"); Spacer()
-                    Picker("Guaranteed for", selection: $session.project.nodeGuaranteeYears) {
-                        ForEach(1...30, id: \.self) { Text("\($0) year\($0 == 1 ? "" : "s")").tag($0) }
-                    }
-                    .labelsHidden()
-                }
+                Text(session.project.nodeIncomeGuaranteed ? "Guaranteed minimum of $400 a month per node for 30 years." : "$400 is guaranteed. Anything above it is shown as an estimate.").font(.subheadline).foregroundStyle(Theme.soft)
                 Divider().overlay(Theme.line)
                 line("Node usage", "+\(Int((e.nodeYearlyKWh / 12).rounded()).formatted()) kWh/mo")
                 line("Bill today", e.monthlyBill.money)

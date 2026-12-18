@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import PDFKit
 import Vision
 
 /// One bar as shown for checking.
@@ -20,6 +21,7 @@ public struct BillReading: @unchecked Sendable {
     public var axis: Axis
     public var unit: UsageUnit
     public var concern: Concern
+    public var billRate: BillRate?       // from the PDF's text, when it has some
 
     public func value(_ m: MonthUsage) -> Double? { m.exact ?? axis.value(at: m.y) }
     public var monthsUnread: Bool { months.allSatisfy { $0.label.hasPrefix("Bar ") } }
@@ -61,10 +63,11 @@ public struct BillReading: @unchecked Sendable {
 }
 
 public enum BillReaderError: LocalizedError {
-    case unreadable, noGraph
+    case unreadable, noGraph, locked
     public var errorDescription: String? {
         switch self {
         case .unreadable: "That file could not be opened."
+        case .locked: "That PDF has a password. Take a screenshot of the graph instead."
         case .noGraph: "No usage graph was found. Get closer, so the graph fills most of the picture."
         }
     }
@@ -72,6 +75,16 @@ public enum BillReaderError: LocalizedError {
 
 public enum BillReader {
     static let maxSide = 2400.0
+
+    /// A whole bill PDF: the graph from the best page, and the cost per kWh from the text.
+    public static func read(pdfData: Data) throws -> BillReading {
+        guard let doc = PDFDocument(data: pdfData), let ref = doc.documentRef else { throw BillReaderError.unreadable }
+        if doc.isLocked { throw BillReaderError.locked }
+        let pages = (0..<doc.pageCount).map { doc.page(at: $0)?.string ?? "" }
+        var r = try read(pdf: ref)
+        r.billRate = BillRate.read(pages)
+        return r
+    }
 
     public static func read(pdf: CGPDFDocument) throws -> BillReading {
         var best: (score: Double, image: CGImage)?

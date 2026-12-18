@@ -8,6 +8,7 @@ struct CheckView: View {
     @State private var dragStart: Double?
     @State private var topText = ""
     @State private var tick = 0
+    @State private var useBillRate = true
     @FocusState private var editing: Int?
 
     private var reading: Binding<BillReading>? { session.reading.map { r in Binding(get: { session.reading ?? r }, set: { session.reading = $0 }) } }
@@ -18,6 +19,7 @@ struct CheckView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     message(r.wrappedValue)
                     if r.wrappedValue.monthsUnread { Label("The months weren’t readable. Type one, like Nov, and the rest fill in.", systemImage: "calendar").foregroundStyle(.orange) }
+                    if let rate = r.wrappedValue.billRate { rateCard(rate) }
                     graph(r)
                     scale(r)
                     list(r)
@@ -38,6 +40,7 @@ struct CheckView: View {
                     session.project.yearlyKWh = yearly
                     session.project.systemSizeOverride = nil; session.project.systemSizeBasis = nil
                     session.project.months = r.usageMonths
+                    if useBillRate, let rate = r.billRate { session.project.pricePerKWh = rate.rate }
                     session.project.usageNote = r.included.compactMap { m in r.value(m).map { "\(m.label): \($0.places(2))" } }.joined(separator: ", ")
                     session.path.append(.system)
                 }
@@ -45,6 +48,19 @@ struct CheckView: View {
             }
         }
         .onAppear { topText = session.reading?.axis.v1.map { $0.places(2) } ?? "" }
+    }
+
+    private func rateCard(_ b: BillRate) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Cost per kWh from this bill").font(.headline); Spacer()
+                Text("$\(b.rate.places(3))").font(.title2.bold()).monospacedDigit()
+            }
+            Text("\(b.charges.money) new charges ÷ \(Int(b.kWh.rounded()).formatted()) kWh").monospacedDigit()
+            Text("Charges from \(b.chargesFrom). Usage from \(b.kWhFrom). Past due amounts are never counted.").font(.subheadline).foregroundStyle(Theme.soft)
+            Toggle("Use for this quote", isOn: $useBillRate).tint(Theme.green)
+        }
+        .card()
     }
 
     private func message(_ r: BillReading) -> some View {

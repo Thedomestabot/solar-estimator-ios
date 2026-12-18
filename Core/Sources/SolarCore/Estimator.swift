@@ -60,8 +60,6 @@ public struct Project: Codable, Equatable, Sendable {
     public var nodesEnabled = true      // switched on the pricing screen, keeps the count
     public var nodePrice = 22500.0
     public var nodeIncome = 400.0       // per node, per month
-    public var nodeGuarantor = ""       // company behind the guarantee
-    public var nodeGuaranteeYears = 30
     public var loanAPR = 9.99
     public var prepaidPPA = true        // cash and loan: takes 30% off the whole price, node included
     public var ppaStep: Int?            // index into Estimate.ppaCard
@@ -69,6 +67,7 @@ public struct Project: Codable, Equatable, Sendable {
 
     /// The guaranteed minimum per node. Anything entered above it is an estimate.
     public static let guaranteedNodeIncome = 400.0
+    public static let nodeGuaranteeYears = 30
     public var activeNodes: Int { nodesEnabled ? max(0, nodes) : 0 }
     public var nodeIncomeGuaranteed: Bool { nodeIncome <= Self.guaranteedNodeIncome }
 
@@ -92,8 +91,6 @@ public struct Project: Codable, Equatable, Sendable {
         prepaidPPA = try get(.prepaidPPA, false)                        // older quotes keep the price they were saved with
         systemSizeBasis = try c.decodeIfPresent(Double.self, forKey: .systemSizeBasis)
         months = try get(.months, d.months); nodeIncome = try get(.nodeIncome, d.nodeIncome)
-        nodeGuarantor = try get(.nodeGuarantor, d.nodeGuarantor)
-        nodeGuaranteeYears = try get(.nodeGuaranteeYears, d.nodeGuaranteeYears)
         loanAPR = try get(.loanAPR, d.loanAPR)
         ppaStep = try c.decodeIfPresent(Int.self, forKey: .ppaStep)
     }
@@ -192,7 +189,7 @@ public struct Estimate: Sendable {
         cashPricePerKWh = offsetKWh > 0 ? (totalCost + batteryAdder * 0.5) / (offsetKWh * n) : 0
         roiYears = monthlyBill > 0 ? totalCost / (monthlyBill * 12) : 0
         // Income counts only for the guaranteed years
-        let income = nodeMonthlyIncome * 12 * min(n, Double(p.nodeGuaranteeYears))
+        let income = nodeMonthlyIncome * 12 * min(n, Double(Project.nodeGuaranteeYears))
         cashSavings = utilityTotal - totalCost + income
         cashAverageMonthlySavings = cashSavings / months
         cashMonthlyCost = totalCost / months

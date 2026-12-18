@@ -59,8 +59,6 @@ final class EstimateTests: XCTestCase {
         XCTAssertEqual(e.billWithNode, 11019.98 * 0.34 / 12, accuracy: 0.01)
         XCTAssertEqual(e.totalAdders, 22500)
         XCTAssertEqual(e.cashSavings, e.utilityTotal - e.totalCost + 400 * 300, accuracy: 0.01)
-        p.nodeGuaranteeYears = 5
-        XCTAssertEqual(Estimate(p).cashSavings, e.utilityTotal - e.totalCost + 400 * 60, accuracy: 0.01)
         XCTAssertTrue(p.nodeIncomeGuaranteed); p.nodeIncome = 500; XCTAssertFalse(p.nodeIncomeGuaranteed); p.nodeIncome = 400
         for load in NodeLoad.allCases { print("node", load, "= \(load.watts * 0.72) kWh per 30 days") }
         let ppa = Estimate(p, plan: .ppa)                                       // nodes never touch a PPA
@@ -76,7 +74,6 @@ final class EstimateTests: XCTestCase {
             XCTAssertEqual(e.commission, (e.ppw - e.basePpw) * e.systemKw * 1000, accuracy: 0.01)
             XCTAssertEqual(e.loans[1].monthlyPayment, Estimate.loanPayment(e.price * 0.7, apr: 9.99, years: 20), accuracy: 0.01)
         }
-        XCTAssertEqual(p.nodeGuaranteeYears, 30)
         XCTAssertEqual(Estimate(p, plan: .ppa).subsidy, 0)
         for apr in [6.99, 9.99, 12.99] { for k in [0.0, 1000, 2000] {
             var q = Project(); q.yearlyKWh = 6858.98; q.nodes = 1; q.loanAPR = apr
@@ -102,7 +99,7 @@ final class EstimateTests: XCTestCase {
     func testOpensOldQuotes() throws {
         let old = #"{"yearlyKWh":6000,"usageNote":"","pricePerKWh":0.4,"offsetPercent":110,"needsRoof":false,"roofSquares":25,"roofType":"comp","needsMPU":true,"miscDollar":0,"miscPpw":0,"batteries":1,"yearsInHome":20}"#
         let p = try JSONDecoder().decode(Project.self, from: Data(old.utf8))
-        XCTAssertEqual(p.pricePerKWh, 0.4); XCTAssertEqual(p.batteries, 1); XCTAssertEqual(p.nodes, 0); XCTAssertEqual(p.nodeIncome, 400); XCTAssertFalse(p.prepaidPPA); XCTAssertEqual(p.nodeGuaranteeYears, 30); XCTAssertEqual(p.nodePrice, 22500)
+        XCTAssertEqual(p.pricePerKWh, 0.4); XCTAssertEqual(p.batteries, 1); XCTAssertEqual(p.nodes, 0); XCTAssertEqual(p.nodeIncome, 400); XCTAssertFalse(p.prepaidPPA);  XCTAssertEqual(p.nodePrice, 22500)
         XCTAssertEqual(try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(p)), p)
     }
 
@@ -112,6 +109,33 @@ final class EstimateTests: XCTestCase {
             XCTAssertEqual(UsageParser.parse(text)?.yearlyKWh ?? 0, want, accuracy: 0.02, text)
         }
         XCTAssertNil(UsageParser.parse("abc"))
+    }
+}
+
+final class BillRateTests: XCTestCase {
+    func pages(_ kind: String) throws -> [String] {
+        let url = Bundle.module.url(forResource: "Fixtures", withExtension: nil)!.appendingPathComponent("bill-text-\(kind).txt")
+        return try String(contentsOf: url, encoding: .utf8).components(separatedBy: "\u{0C}")
+    }
+    func check(_ p: [String], _ charges: Double, _ kWh: Double, _ note: String) {
+        guard let r = BillRate.read(p) else { return XCTFail("no rate: \(note)") }
+        print("rate =", note, r.charges, r.chargesFrom, r.kWh, r.kWhFrom, r.rate)
+        XCTAssertEqual(r.charges, charges, accuracy: 0.001, note); XCTAssertEqual(r.kWh, kWh, accuracy: 0.001, note)
+    }
+    func testEdisonBill() throws {
+        for kind in ["raw", "layout"] {
+            let p = try pages(kind)
+            check(p, 755.28, 1728, kind)
+            XCTAssertEqual(BillRate.read(p)!.rate, 0.43708, accuracy: 0.0001)
+            var v = p; v[0] = v[0].replacingOccurrences(of: #"Your new charges *\$755.28\n"#, with: "", options: .regularExpression)
+            check(v, 755.28, 1728, "\(kind), no new charges line")       // the $489.63 above the graph is only part
+            var due = v; due[0] = due[0].replacingOccurrences(of: "Balance forward", with: "Past due amount").replacingOccurrences(of: "$0.00", with: "$300.00").replacingOccurrences(of: "Amount due $755.28", with: "Amount due $1,055.28")
+            check(due, 755.28, 1728, "\(kind), past due left out")
+            var graph = p.map { $0.replacingOccurrences(of: #"Total electricity you used this month in kWh *1,728|1728 kWh *\$524.27 *Energy Charges"#, with: "", options: .regularExpression) }
+            graph[0] = graph[0] + ""
+            check(graph, 755.28, 1728, "\(kind), kWh from the graph")
+        }
+        XCTAssertNil(BillRate.read(["Nothing useful here"]))
     }
 }
 

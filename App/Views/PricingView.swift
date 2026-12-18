@@ -140,10 +140,8 @@ struct PricingView: View {
 extension Project {
     var nodeIncomeWord: String { nodeIncomeGuaranteed ? "guaranteed" : "estimated" }
     var nodeIncomeNote: String {
-        let name = nodeGuarantor.trimmingCharacters(in: .whitespaces), company = name.isEmpty ? "the node company" : name
-        let term = " for \(nodeGuaranteeYears) year\(nodeGuaranteeYears == 1 ? "" : "s")"
         let amount = min(nodeIncome, Self.guaranteedNodeIncome).wholeMoney
-        return "\(amount) a month per node is guaranteed by \(company)\(term), under the node agreement." + (nodeIncomeGuaranteed ? "" : " Income above that is an estimate.")
+        return "\(amount) a month per node is guaranteed for \(Self.nodeGuaranteeYears) years." + (nodeIncomeGuaranteed ? "" : " Income above that is an estimate.")
     }
 }
 
