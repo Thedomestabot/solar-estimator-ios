@@ -1,5 +1,6 @@
 import CoreGraphics
 import ImageIO
+import PDFKit
 import XCTest
 import SolarCore
 
@@ -136,6 +137,26 @@ final class BillRateTests: XCTestCase {
             check(graph, 755.28, 1728, "\(kind), kWh from the graph")
         }
         XCTAssertNil(BillRate.read(["Nothing useful here"]))
+        // Label and amount on separate lines
+        let split = try pages("raw").map { $0.replacingOccurrences(of: "Your new charges $755.28", with: "Your new charges\n$755.28") }
+        check(split, 755.28, 1728, "split lines")
+    }
+
+    func fixture(_ name: String) -> URL { Bundle.module.url(forResource: "Fixtures", withExtension: nil)!.appendingPathComponent(name) }
+
+    func testTextPDF() throws {
+        let doc = try XCTUnwrap(PDFDocument(url: fixture("bill-text.pdf")))
+        print("pdfkit page 1 =", (doc.page(at: 0)?.string ?? "").split(separator: "\n").filter { $0.lowercased().contains("charges") || $0.contains("$755") }.prefix(6))
+        let r = try XCTUnwrap(BillReader.billRate(pdf: doc))
+        XCTAssertEqual(r.charges, 755.28, accuracy: 0.001); XCTAssertEqual(r.kWh, 1728, accuracy: 0.001)
+    }
+
+    func testPagePictures() throws {
+        func image(_ n: String) -> CGImage { CGImageSourceCreateImageAtIndex(CGImageSourceCreateWithURL(fixture(n) as CFURL, nil)!, 0, nil)! }
+        let r = try XCTUnwrap(BillReader.billRate(images: [image("bill-page1.png"), image("bill-page4.png")]))
+        print("rate = pictures", r.charges, r.chargesFrom, r.kWh, r.kWhFrom)
+        XCTAssertEqual(r.charges, 755.28, accuracy: 0.001); XCTAssertEqual(r.kWh, 1728, accuracy: 0.001)
+        XCTAssertNil(BillReader.billRate(images: [image("bill-page4.png")]))   // the graph page alone shows only part of the charges
     }
 }
 

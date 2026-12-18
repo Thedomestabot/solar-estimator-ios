@@ -15,6 +15,12 @@ public struct BillRate: Codable, Equatable, Sendable {
 
     /// `pages` holds the text of each page, first page first.
     public static func read(_ pages: [String]) -> BillRate? {
+        if let r = readLines(pages) { return r }
+        // Some PDFs put a label and its amount on separate lines
+        return readLines(pages.map { $0.replacingOccurrences(of: #"\s*\n\s*"#, with: " ", options: .regularExpression) })
+    }
+
+    static func readLines(_ pages: [String]) -> BillRate? {
         guard let first = pages.first, let c = charges(first, later: Array(pages.dropFirst())),
               let k = kWh(pages.joined(separator: "\n")), k.value > 0 else { return nil }
         let r = BillRate(charges: c.value, kWh: k.value, chargesFrom: c.from, kWhFrom: k.from)

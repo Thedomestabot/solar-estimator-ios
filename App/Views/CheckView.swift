@@ -9,6 +9,8 @@ struct CheckView: View {
     @State private var topText = ""
     @State private var tick = 0
     @State private var useBillRate = true
+    @State private var typedCharges: Double?
+    @State private var typedKWh: Double?
     @FocusState private var editing: Int?
 
     private var reading: Binding<BillReading>? { session.reading.map { r in Binding(get: { session.reading ?? r }, set: { session.reading = $0 }) } }
@@ -19,7 +21,7 @@ struct CheckView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     message(r.wrappedValue)
                     if r.wrappedValue.monthsUnread { Label("The months weren’t readable. Type one, like Nov, and the rest fill in.", systemImage: "calendar").foregroundStyle(.orange) }
-                    if let rate = r.wrappedValue.billRate { rateCard(rate) }
+                    if let rate = r.wrappedValue.billRate { rateCard(rate) } else { typeRateCard(r) }
                     graph(r)
                     scale(r)
                     list(r)
@@ -48,6 +50,24 @@ struct CheckView: View {
             }
         }
         .onAppear { topText = session.reading?.axis.v1.map { $0.places(2) } ?? "" }
+    }
+
+    private func typeRateCard(_ r: Binding<BillReading>) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Cost per kWh wasn’t found").font(.headline)
+            Text("Open the whole bill PDF, or scan or pick every page. Or type them from page one:").font(.subheadline).foregroundStyle(Theme.soft)
+            HStack { Text("New charges"); Spacer(); TextField("$0.00", value: $typedCharges, format: .number).keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(width: 130) }
+            HStack { Text("kWh used"); Spacer(); TextField("0", value: $typedKWh, format: .number).keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(width: 130) }
+            Text("Leave out any past due balance.").font(.subheadline).foregroundStyle(Theme.soft)
+        }
+        .card()
+        .onChange(of: typedCharges) { _, _ in useTyped(r) }
+        .onChange(of: typedKWh) { _, _ in useTyped(r) }
+    }
+
+    private func useTyped(_ r: Binding<BillReading>) {
+        guard let c = typedCharges, let k = typedKWh, c > 0, k > 0 else { return }
+        r.wrappedValue.billRate = BillRate(charges: c, kWh: k, chargesFrom: "what you typed", kWhFrom: "what you typed")
     }
 
     private func rateCard(_ b: BillRate) -> some View {

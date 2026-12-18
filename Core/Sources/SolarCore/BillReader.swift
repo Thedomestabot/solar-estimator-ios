@@ -80,9 +80,52 @@ public enum BillReader {
     public static func read(pdfData: Data) throws -> BillReading {
         guard let doc = PDFDocument(data: pdfData), let ref = doc.documentRef else { throw BillReaderError.unreadable }
         if doc.isLocked { throw BillReaderError.locked }
-        let pages = (0..<doc.pageCount).map { doc.page(at: $0)?.string ?? "" }
+        let rate = billRate(pdf: doc)
         var r = try read(pdf: ref)
-        r.billRate = BillRate.read(pages)
+        r.billRate = rate
+        return r
+    }
+
+    /// From the PDF's text, else from reading the page pictures (scanned PDFs).
+    public static func billRate(pdf doc: PDFDocument) -> BillRate? {
+        let count = min(doc.pageCount, 8)
+        if let r = BillRate.read((0..<count).map { doc.page(at: $0)?.string ?? "" }) { return r }
+        guard let ref = doc.documentRef else { return nil }
+        let pictures = (1...max(1, count)).compactMap { ref.page(at: $0).flatMap(render) }
+        return billRate(images: pictures)
+    }
+
+    /// Reads the text on photos or scans of the bill, first page first.
+    public static func billRate(images: [CGImage]) -> BillRate? {
+        BillRate.read(images.prefix(8).map { (try? textLines($0)) ?? "" })
+    }
+
+    /// Page text rebuilt as lines, left to right, so a label and its amount stay together.
+    static func textLines(_ image: CGImage) throws -> String {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        try VNImageRequestHandler(cgImage: image).perform([request])
+        let runs = (request.results ?? []).compactMap { o in o.topCandidates(1).first.map { (box: o.boundingBox, text: $0.string) } }
+            .sorted { $0.box.midY > $1.box.midY }
+        var lines: [(mid: Double, height: Double, runs: [(x: Double, text: String)])] = []
+        for r in runs {
+            if let i = lines.indices.last, abs(lines[i].mid - r.box.midY) < min(lines[i].height, r.box.height) * 0.5 {
+                lines[i].runs.append((r.box.minX, r.text))
+            } else { lines.append((r.box.midY, r.box.height, [(r.box.minX, r.text)])) }
+        }
+        return lines.map { $0.runs.sorted { $0.x < $1.x }.map(\.text).joined(separator: " ") }.joined(separator: "\n")
+    }
+
+    /// Photos or a multi-page scan: the graph from the page that shows one best, the cost per kWh from all of them.
+    public static func read(images: [CGImage]) throws -> BillReading {
+        guard !images.isEmpty else { throw BillReaderError.unreadable }
+        let best = images.count == 1 ? images[0] : images.max { a, b in
+            func q(_ i: CGImage) -> Double { PixelImage(i, scale: min(1, 1100 / Double(max(i.width, i.height)))).map(ChartDetector.quality) ?? 0 }
+            return q(a) < q(b)
+        }!
+        var r = try read(best)
+        r.billRate = billRate(images: images)
         return r
     }
 

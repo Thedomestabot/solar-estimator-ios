@@ -34,7 +34,7 @@ struct HomeView: View {
     @State private var choosingFile = false
     @State private var typing = false
     @State private var busy = false
-    @State private var photo: PhotosPickerItem?
+    @State private var photos: [PhotosPickerItem] = []
     @State private var problem: String?
 
     var body: some View {
@@ -47,7 +47,7 @@ struct HomeView: View {
                         Button { scanning = true } label: { Label("Scan bill", systemImage: "camera.fill") }
                             .buttonStyle(MainButton()).disabled(!VNDocumentCameraViewController.isSupported)
                         HStack(spacing: 10) {
-                            PhotosPicker(selection: $photo, matching: .images) { Text("Photos") }.buttonStyle(QuietButton())
+                            PhotosPicker(selection: $photos, maxSelectionCount: 8, matching: .images) { Text("Photos") }.buttonStyle(QuietButton())
                             Button("Files") { choosingFile = true }.buttonStyle(QuietButton())
                             Button("Type usage") { typing = true }.buttonStyle(QuietButton())
                         }
@@ -86,19 +86,21 @@ struct HomeView: View {
             }
         }
         .fullScreenCover(isPresented: $scanning) {
-            DocumentCamera { image in
+            DocumentCamera { pages in
                 scanning = false
-                if let image { read { try BillReader.read(image.upright()) } }
+                if !pages.isEmpty { read { try BillReader.read(images: pages.map { try $0.upright() }) } }
             }
             .ignoresSafeArea()
         }
         .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.pdf, .image]) { if case .success(let url) = $0 { open(url) } }
-        .onChange(of: photo) { _, item in
-            guard let item else { return }
-            photo = nil
+        .onChange(of: photos) { _, items in
+            guard !items.isEmpty else { return }
+            photos = []
             Task {
-                guard let data = try? await item.loadTransferable(type: Data.self), let image = UIImage(data: data) else { problem = "That photo could not be opened."; return }
-                read { try BillReader.read(image.upright()) }
+                var images: [UIImage] = []
+                for item in items { if let data = try? await item.loadTransferable(type: Data.self), let image = UIImage(data: data) { images.append(image) } }
+                guard !images.isEmpty else { problem = "Those photos could not be opened."; return }
+                read { try BillReader.read(images: images.map { try $0.upright() }) }
             }
         }
         .onOpenURL(perform: open)
@@ -124,9 +126,9 @@ struct HomeView: View {
         if scoped { url.stopAccessingSecurityScopedResource() }
         guard let data else { problem = "That file could not be opened."; return }
         read {
-            if data.prefix(5) == Data("%PDF-".utf8) { return try BillReader.read(pdfData: data) }
+            if data.prefix(1024).range(of: Data("%PDF".utf8)) != nil { return try BillReader.read(pdfData: data) }
             guard let image = UIImage(data: data) else { throw BillReaderError.unreadable }
-            return try BillReader.read(image.upright())
+            return try BillReader.read(images: [image.upright()])
         }
     }
 
@@ -148,7 +150,6 @@ struct HomeView: View {
         let name = CommandLine.arguments[i + 1]
         guard name != "home", let r = try? await Task.detached(operation: { try BillReader.read(SampleBill.image()) }).value else { return }
         var shown = r
-        if name == "check" { shown.billRate = BillRate(charges: 755.28, kWh: 1728, chargesFrom: "\"Your new charges\" on page 1", kWhFrom: "total kWh used") }
         if name == "months" { for i in shown.months.indices { shown.months[i].label = "Bar \(i + 1)" } }
         session.start(shown)
         if name == "check" || name == "months" { return }
@@ -177,7 +178,7 @@ extension UIImage {
 
 /// Apple's document camera: finds the page, captures by itself and straightens it.
 struct DocumentCamera: UIViewControllerRepresentable {
-    let done: (UIImage?) -> Void
+    let done: ([UIImage]) -> Void
     func makeCoordinator() -> Coordinator { Coordinator(done) }
     func makeUIViewController(context: Context) -> VNDocumentCameraViewController {
         let c = VNDocumentCameraViewController(); c.delegate = context.coordinator; return c
@@ -185,11 +186,11 @@ struct DocumentCamera: UIViewControllerRepresentable {
     func updateUIViewController(_: VNDocumentCameraViewController, context _: Context) {}
 
     final class Coordinator: NSObject, VNDocumentCameraViewControllerDelegate {
-        let done: (UIImage?) -> Void
-        init(_ done: @escaping (UIImage?) -> Void) { self.done = done }
-        func documentCameraViewController(_: VNDocumentCameraViewController, didFinishWith scan: VNDocumentCameraScan) { done(scan.pageCount > 0 ? scan.imageOfPage(at: scan.pageCount - 1) : nil) }
-        func documentCameraViewControllerDidCancel(_: VNDocumentCameraViewController) { done(nil) }
-        func documentCameraViewController(_: VNDocumentCameraViewController, didFailWithError _: Error) { done(nil) }
+        let done: ([UIImage]) -> Void
+        init(_ done: @escaping ([UIImage]) -> Void) { self.done = done }
+        func documentCameraViewController(_: VNDocumentCameraViewController, didFinishWith scan: VNDocumentCameraScan) { done((0..<scan.pageCount).map(scan.imageOfPage)) }
+        func documentCameraViewControllerDidCancel(_: VNDocumentCameraViewController) { done([]) }
+        func documentCameraViewController(_: VNDocumentCameraViewController, didFailWithError _: Error) { done([]) }
     }
 }
 
