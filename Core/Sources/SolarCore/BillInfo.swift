@@ -70,6 +70,12 @@ public struct RoofInsight: Codable, Equatable, Sendable {
     public var sunshineQuantiles: [Double], roofAreaMeters2: Double, imageryQuality: String
     public var latitude: Double, longitude: Double
 
+    public init(maxArrayAreaMeters2: Double, maxPanelsGoogle: Int, maxSunshineHoursPerYear: Double, sunshineQuantiles: [Double], roofAreaMeters2: Double, imageryQuality: String, latitude: Double, longitude: Double) {
+        self.maxArrayAreaMeters2 = maxArrayAreaMeters2; self.maxPanelsGoogle = maxPanelsGoogle; self.maxSunshineHoursPerYear = maxSunshineHoursPerYear
+        self.sunshineQuantiles = sunshineQuantiles; self.roofAreaMeters2 = roofAreaMeters2; self.imageryQuality = imageryQuality
+        self.latitude = latitude; self.longitude = longitude
+    }
+
     /// 69.4 × 44.6 in, 460 W.
     public static let panelWatts = 460.0
     public static let panelAreaMeters2 = (69.4 * 0.0254) * (44.6 * 0.0254)
