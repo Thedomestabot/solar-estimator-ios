@@ -17,6 +17,15 @@ jobs:
       - name: Test pricing and graph reading
         working-directory: Core
         run: mkdir -p ../roofshots && ROOF_SHOTS=$PWD/../roofshots swift test -c release 2>&1 | tee ../test.log | grep -E "error|failed|passed|=|Executed" ; exit ${PIPESTATUS[0]}
+      - name: Roof pictures
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ -n "$(ls roofshots 2>/dev/null)" ] || exit 0
+          cd roofshots && git init -q -b roofshots && git add -A
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -qm "Roof pictures ${{ github.run_number }}"
+          git push -qf "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}" roofshots
       - name: Generate project
         run: brew install xcodegen && xcodegen generate
       - name: Build for iPhone
