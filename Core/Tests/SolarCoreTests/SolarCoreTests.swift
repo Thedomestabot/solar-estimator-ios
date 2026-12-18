@@ -148,6 +148,12 @@ final class BillRateTests: XCTestCase {
             XCTAssertEqual(info.name, "Customer Sample", kind)
             XCTAssertEqual(info.address, "100 Main St, Anytown, CA 90000", kind)
         }
+        // Name split from its page number, or no page header at all
+        let raw = try pages("raw")
+        var split = raw; split[0] = split[0].replacingOccurrences(of: "SAMPLE, CUSTOMER / Page 1 of 6", with: "SAMPLE, CUSTOMER /\nPage 1 of 6")
+        XCTAssertEqual(BillInfo.read(split).name, "Customer Sample")
+        var none = raw; none[0] = none[0].replacingOccurrences(of: "SAMPLE, CUSTOMER / Page 1 of 6\n", with: "")
+        XCTAssertEqual(BillInfo.read(none).name, "Customer Sample")
         let other = BillInfo.read(["JANE Q DOE\n2450 N OAK AVE APT 4\nSPRINGFIELD IL 62704\nAccount 123"])
         XCTAssertEqual(other.name, "Jane Q Doe"); XCTAssertEqual(other.address, "2450 N Oak Ave Apt 4, Springfield, IL 62704")
     }
@@ -159,6 +165,14 @@ final class BillRateTests: XCTestCase {
         XCTAssertEqual(r.maxPanels, 39); XCTAssertEqual(r.maxKw, 17.94, accuracy: 0.001)
         XCTAssertEqual(r.shade, .good)                                        // 1750 / 1900
         XCTAssertEqual(RoofInsight.panels(forKw: 6.54), 15); XCTAssertEqual(RoofInsight.panels(forKw: 4.6), 10)
+        let real = try RoofInsight.decode(Data(contentsOf: fixture("roof.json")))
+        let layout = real.layout
+        print("roof = \(layout.count) panels with setbacks, Google \(real.maxPanelsGoogle), shade \(real.shade) \(real.sunShare)")
+        XCTAssertEqual(layout.count, 30)
+        XCTAssertEqual(real.maxPanels, 30); XCTAssertEqual(real.maxKw, 13.8, accuracy: 0.001)
+        XCTAssertEqual(layout.first?.segment, 2)                              // the sunniest, south-facing section comes first
+        let a = layout[0].corners, side = hypot((a[1].longitude - a[0].longitude) * cos(a[0].latitude * .pi / 180) * 111_320, (a[1].latitude - a[0].latitude) * 110_574)
+        XCTAssertTrue(abs(side - RoofInsight.panelLong) < 0.01 || abs(side - RoofInsight.panelShort) < 0.01, "\(side)")
         var shady = r; shady.sunshineQuantiles[7] = 1500; XCTAssertEqual(shady.shade, .okay)
         shady.sunshineQuantiles[7] = 1200; XCTAssertEqual(shady.shade, .bad)
     }

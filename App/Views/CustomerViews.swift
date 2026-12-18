@@ -78,21 +78,35 @@ struct RoofCard: View {
     @State private var coordinate: CLLocationCoordinate2D?
     @State private var checking = false
     @State private var problem: String?
+    @State private var showMap = false
     @AppStorage("googleKeySet") private var keySet = false
 
     var body: some View {
         let needed = RoofInsight.panels(forKw: systemKw), kw = Double(needed) * RoofInsight.panelWatts / 1000
         VStack(alignment: .leading, spacing: 12) {
             Text("Roof").font(.headline)
-            if let c = coordinate ?? session.project.roof.map({ CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) }) {
-                Map(initialPosition: .camera(MapCamera(centerCoordinate: c, distance: 140, heading: 0, pitch: 0))) { Marker("", coordinate: c) }
-                    .mapStyle(.imagery).frame(height: 200).clipShape(.rect(cornerRadius: 12)).id("\(c.latitude),\(c.longitude)")
+            if showMap, let c = coordinate ?? session.project.roof.map({ CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) }) {
+                let layout = session.project.roof?.layout ?? []
+                Map(initialPosition: .camera(MapCamera(centerCoordinate: c, distance: 90, heading: 0, pitch: 0))) {
+                    if layout.isEmpty { Marker("", coordinate: c) }
+                    ForEach(Array(layout.enumerated()), id: \.offset) { i, panel in
+                        MapPolygon(coordinates: panel.corners.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) })
+                            .foregroundStyle(i < needed ? Color.blue.opacity(0.85) : Color.white.opacity(0.18))
+                            .stroke(i < needed ? Color.white : Color.white.opacity(0.6), lineWidth: 1)
+                    }
+                }
+                .mapStyle(.imagery).frame(height: 260).clipShape(.rect(cornerRadius: 12)).id("\(c.latitude),\(c.longitude)")
+                if !layout.isEmpty {
+                    Text("Blue: the \(min(needed, layout.count)) panels for this system, sunniest roof first. Outlined: room for more. Every panel sits 1 ft from roof edges and ridges. A mock-up; confirm on site.")
+                        .font(.footnote).foregroundStyle(Theme.soft)
+                }
             }
             row("Panels needed", "\(needed) × 460 W = \(kw.places(2)) kW")
             row("Panel area", "\(Int((Double(needed) * RoofInsight.panelAreaMeters2 * 10.7639).rounded()).formatted()) sq ft")
             if let r = session.project.roof {
                 Divider().overlay(Theme.line)
                 row("Roof fits", "\(r.maxPanels) panels, \(r.maxKw.places(2)) kW max")
+                if r.segments != nil { Text("With 1 ft setbacks from edges and ridges. Google counts \(r.maxPanelsGoogle) of its own panels without them.").font(.footnote).foregroundStyle(Theme.soft) }
                 row("Shade", "\(r.shade.rawValue), \(Int((r.sunShare * 100).rounded()))% sun")
                 if needed > r.maxPanels { Label("The system needs more panels than the roof fits.", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
                 if r.shade == .bad { Label("Trees or other buildings shade much of the roof.", systemImage: "tree.fill").foregroundStyle(.orange) }
@@ -100,10 +114,17 @@ struct RoofCard: View {
             }
             if let problem { Text(problem).font(.subheadline).foregroundStyle(.orange) }
             if !session.project.serviceAddress.isEmpty {
-                Button { Task { await check() } } label: {
-                    HStack { if checking { ProgressView() }; Text(keySet ? (session.project.roof == nil ? "Check roof and shade" : "Check again") : "Show roof") }
+                Button {
+                    if showMap { showMap = false; return }
+                    showMap = true
+                    if coordinate == nil && (session.project.roof == nil || (keySet && session.project.roof?.segments == nil)) { Task { await check() } }
+                } label: {
+                    HStack { if checking { ProgressView() }; Text(showMap ? "Hide roof" : (keySet && session.project.roof == nil ? "Show roof and check shade" : "Show roof")) }
                 }
                 .buttonStyle(QuietButton()).disabled(checking)
+                if showMap && keySet && session.project.roof != nil {
+                    Button("Check roof again") { Task { await check() } }.font(.footnote).disabled(checking)
+                }
                 if !keySet { Text("Roof size and shade need a Google Solar API key. Add one in Settings on the home screen.").font(.footnote).foregroundStyle(Theme.soft) }
             }
         }
