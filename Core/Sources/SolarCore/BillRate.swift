@@ -7,6 +7,10 @@ public struct BillRate: Codable, Equatable, Sendable {
     public var chargesFrom: String, kWhFrom: String
     public var rate: Double { charges / kWh }
 
+    public init(charges: Double, kWh: Double, chargesFrom: String, kWhFrom: String) {
+        self.charges = charges; self.kWh = kWh; self.chargesFrom = chargesFrom; self.kWhFrom = kWhFrom
+    }
+
     static let money = #"\$\s?(-?[\d,]+\.\d{2})"#
 
     /// `pages` holds the text of each page, first page first.
