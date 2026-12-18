@@ -191,6 +191,7 @@ public enum RoofPlanes {
 
         // 2. Smoothed heights and the slope direction at every pixel
         let s = g.boxMean(z, foot, 3)
+        let zz: [Double] = s.indices.map { s[$0].isFinite ? s[$0] : z[$0] }
         var nx = [Double](repeating: .nan, count: w * h), ny = nx, nz = nx
         for r in 2..<(h - 2) {
             for c in 2..<(w - 2) where foot[r * w + c] {
@@ -237,19 +238,19 @@ public enum RoofPlanes {
                     if dot < cosA { continue }
                     if let pl = plane {
                         let fitZ: Double = pl.0 * xm[q] + pl.1 * ym[q] + pl.2
-                        if abs(z[q] - fitZ) > 0.2 { continue }
+                        if abs(zz[q] - fitZ) > 0.2 { continue }
                     }
                     label[q] = id; stack.append(q); members.append(q)
                     sx += nx[q]; sy += ny[q]; sz += nz[q]
                     if [50, 200, 800, 3200, 12800].contains(members.count) {
-                        plane = fit(members.map { xm[$0] }, members.map { ym[$0] }, members.map { z[$0] })
+                        plane = fit(members.map { xm[$0] }, members.map { ym[$0] }, members.map { zz[$0] })
                     }
                 }
             }
             if members.count < minPx {
                 for p in members { label[p] = -1 }
             } else {
-                params[id] = fit(members.map { xm[$0] }, members.map { ym[$0] }, members.map { z[$0] })
+                params[id] = fit(members.map { xm[$0] }, members.map { ym[$0] }, members.map { zz[$0] })
                 next += 1
             }
         }
@@ -281,10 +282,10 @@ public enum RoofPlanes {
                 guard na.0 * nb.0 + na.1 * nb.1 + na.2 * nb.2 > cos(10 * Double.pi / 180) else { continue }
                 let both = label.indices.filter { label[$0] == a || label[$0] == b }
                 var err = 0.0
-                for i in both { err += abs(z[i] - (pa.0 * xm[i] + pa.1 * ym[i] + pa.2)) }
+                for i in both { err += abs(zz[i] - (pa.0 * xm[i] + pa.1 * ym[i] + pa.2)) }
                 guard err / Double(max(1, both.count)) < 0.2 else { continue }
                 for i in both { label[i] = a }
-                params[a] = fit(both.map { xm[$0] }, both.map { ym[$0] }, both.map { z[$0] })
+                params[a] = fit(both.map { xm[$0] }, both.map { ym[$0] }, both.map { zz[$0] })
                 params[b] = nil
                 merged = true
                 break
@@ -304,13 +305,21 @@ public enum RoofPlanes {
             for r in max(0, b.0 - reach)...min(h - 1, b.1 + reach) {
                 for c in max(0, b.2 - reach)...min(w - 1, b.3 + reach) where foot[r * w + c] {
                     let i = r * w + c
-                    let e = abs(z[i] - (p.0 * xm[i] + p.1 * ym[i] + p.2))
+                    let e = abs(zz[i] - (p.0 * xm[i] + p.1 * ym[i] + p.2))
                     if e < best[i] { best[i] = e; owner[i] = id }
                 }
             }
         }
         var obstacle = [Bool](repeating: false, count: w * h)
-        for i in 0..<(w * h) where foot[i] && best[i] > 0.25 { obstacle[i] = true; owner[i] = 0 }
+        for i in 0..<(w * h) where foot[i] {
+            if best[i] > 0.2 { obstacle[i] = true; continue }
+            if let p = params[owner[i]], abs(z[i] - (p.0 * xm[i] + p.1 * ym[i] + p.2)) > 0.25 { obstacle[i] = true }
+        }
+        // Only real objects count, not speckle: at least ~0.1 m²
+        let (ob, obSizes) = g.label(obstacle)
+        for i in 0..<(w * h) where obstacle[i] {
+            if obSizes[ob[i]] < 10 { obstacle[i] = false } else { owner[i] = 0 }
+        }
 
         // 6. Pieces: each plane can show up in more than one place
         var pieces: [(id: Int, plane: (Double, Double, Double), m: [Bool])] = []
