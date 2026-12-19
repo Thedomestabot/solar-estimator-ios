@@ -8,7 +8,7 @@ import VisionKit
 enum Screen: Hashable { case check, system, pricing }
 
 /// The estimate being worked on.
-@Observable final class Session {
+@MainActor @Observable final class Session {
     var reading: BillReading?
     var project = Project()
     var saved: SavedQuote?
@@ -44,7 +44,7 @@ enum Screen: Hashable { case check, system, pricing }
     func stopBulk() { queue = []; bulkTotal = 0; currentFile = nil }
 
     /// Opens the next bill in the bulk set; bills that can't be read are skipped and listed at the end.
-    @MainActor func next() {
+    func next() {
         guard !queue.isEmpty else {
             if inBulk {
                 let done = bulkTotal - bulkSkipped.count
@@ -67,7 +67,7 @@ enum Screen: Hashable { case check, system, pricing }
     }
 
     /// Reads a bill file: a PDF or a picture.
-    static func read(_ data: Data) throws -> (BillReading, Data?) {
+    nonisolated static func read(_ data: Data) throws -> (BillReading, Data?) {
         if data.prefix(1024).range(of: Data("%PDF".utf8)) != nil { return (try BillReader.read(pdfData: data), data) }
         guard let image = UIImage(data: data) else { throw BillReaderError.unreadable }
         return (try BillReader.read(images: [image.upright()]), [image].pdfData)
