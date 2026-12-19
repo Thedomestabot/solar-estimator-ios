@@ -53,7 +53,7 @@ struct PricingView: View {
         .sensoryFeedback(.success, trigger: savedCount)
         .bottomBar {
             HStack(spacing: 10) {
-                Button(session.saved == nil ? "Save" : "Update") { if session.saved == nil { name = session.project.customerName; naming = true } else { save() } }.buttonStyle(QuietButton()).frame(width: 110)
+                Button(session.inBulk ? (session.queue.isEmpty ? "Save & finish" : "Save & next") : (session.saved == nil ? "Save" : "Update")) { if session.saved == nil { name = session.project.customerName; naming = true } else { save() } }.buttonStyle(QuietButton()).frame(width: session.inBulk ? 140 : 110)
                 Button { sharing = makePDF(e) } label: { Label("Share PDF quote", systemImage: "square.and.arrow.up") }.buttonStyle(MainButton())
             }
         }
@@ -122,6 +122,10 @@ struct PricingView: View {
         }
         try? store.save()
         savedCount += 1
+        // Bulk: straight on to the next bill
+        if session.inBulk {
+            Task { try? await Task.sleep(for: .milliseconds(600)); session.next() }
+        }
     }
 
     @MainActor private func makePDF(_ e: Estimate) -> SharedPDF? {

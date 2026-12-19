@@ -25,6 +25,54 @@ enum Screen: Hashable { case check, system, pricing }
         project = Project(); project.yearlyKWh = yearly; project.usageNote = note
         path = [.system]
     }
+    // Bulk: bills waiting their turn, worked one after another
+    struct QueuedBill { var name: String; var data: Data }
+    var queue: [QueuedBill] = []
+    var bulkTotal = 0
+    var bulkSkipped: [String] = []
+    var currentFile: String?
+    var loading = false
+    var bulkMessage: String?
+    /// Which bill of the bulk set is open now (1-based).
+    var bulkPosition: Int { bulkTotal - queue.count }
+    var inBulk: Bool { bulkTotal > 0 }
+
+    func startBulk(_ bills: [QueuedBill]) {
+        queue = bills; bulkTotal = bills.count; bulkSkipped = []; bulkMessage = nil
+        next()
+    }
+    func stopBulk() { queue = []; bulkTotal = 0; currentFile = nil }
+
+    /// Opens the next bill in the bulk set; bills that can't be read are skipped and listed at the end.
+    @MainActor func next() {
+        guard !queue.isEmpty else {
+            if inBulk {
+                let done = bulkTotal - bulkSkipped.count
+                bulkMessage = "All done: \(done) of \(bulkTotal) bills." + (bulkSkipped.isEmpty ? "" : " Couldn’t read: \(bulkSkipped.joined(separator: ", ")).")
+                stopBulk(); path = []
+            }
+            return
+        }
+        let bill = queue.removeFirst()
+        currentFile = bill.name
+        loading = true
+        Task {
+            let result = await Task.detached(priority: .userInitiated) { Result { try Session.read(bill.data) } }.value
+            loading = false
+            switch result {
+            case .success(let (r, pdf)): start(r, bill: pdf)
+            case .failure: bulkSkipped.append(bill.name); next()
+            }
+        }
+    }
+
+    /// Reads a bill file: a PDF or a picture.
+    static func read(_ data: Data) throws -> (BillReading, Data?) {
+        if data.prefix(1024).range(of: Data("%PDF".utf8)) != nil { return (try BillReader.read(pdfData: data), data) }
+        guard let image = UIImage(data: data) else { throw BillReaderError.unreadable }
+        return (try BillReader.read(images: [image.upright()]), [image].pdfData)
+    }
+
     func open(_ q: SavedQuote) {
         guard let p = q.project else { return }
         reading = nil; saved = q; project = p; billPDF = q.bill; path = [.system, .pricing]
@@ -57,6 +105,8 @@ struct HomeView: View {
                             Button("Files") { choosingFile = true }.buttonStyle(QuietButton())
                             Button("Type usage") { typing = true }.buttonStyle(QuietButton())
                         }
+                        Text("Bulk: in Files, tap Select and pick several bills. Each one opens after you save the last.")
+                            .font(.footnote).foregroundStyle(Theme.soft).multilineTextAlignment(.center)
                     }
                     .padding(.vertical, 8)
                     .listRowBackground(Theme.card)
@@ -79,16 +129,22 @@ struct HomeView: View {
             .navigationTitle("Solar Estimator")
             .toolbar { Button { settings = true } label: { Image(systemName: "gearshape") }.accessibilityLabel("Settings") }
             .navigationDestination(for: Screen.self) { s in
-                switch s {
-                case .check: CheckView(session: session)
-                case .system: SystemView(session: session)
-                case .pricing: PricingView(session: session)
+                Group {
+                    switch s {
+                    case .check: CheckView(session: session)
+                    case .system: SystemView(session: session)
+                    case .pricing: PricingView(session: session)
+                    }
                 }
+                .safeAreaInset(edge: .top) { if session.inBulk { BulkBar(session: session) } }
             }
         }
         .overlay {
-            if busy {
-                VStack(spacing: 14) { ProgressView().controlSize(.large); Text("Reading the graph").font(.headline) }
+            if busy || session.loading {
+                VStack(spacing: 14) {
+                    ProgressView().controlSize(.large)
+                    Text(session.loading && session.inBulk ? "Opening bill \(session.bulkPosition) of \(session.bulkTotal)" : "Reading the graph").font(.headline)
+                }
                     .padding(28).background(.ultraThinMaterial, in: .rect(cornerRadius: 22))
             }
         }
@@ -99,7 +155,18 @@ struct HomeView: View {
             }
             .ignoresSafeArea()
         }
-        .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.pdf, .image]) { if case .success(let url) = $0 { open(url) } }
+        .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.pdf, .image], allowsMultipleSelection: true) { result in
+            guard case .success(let urls) = result, !urls.isEmpty else { return }
+            if urls.count == 1 { open(urls[0]); return }
+            // Several bills: work through them one by one
+            let bills = urls.compactMap { url -> Session.QueuedBill? in
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                return (try? Data(contentsOf: url)).map { Session.QueuedBill(name: url.deletingPathExtension().lastPathComponent, data: $0) }
+            }
+            guard !bills.isEmpty else { problem = "Those files could not be opened."; return }
+            session.startBulk(bills)
+        }
         .onChange(of: photos) { _, items in
             guard !items.isEmpty else { return }
             photos = []
@@ -113,6 +180,7 @@ struct HomeView: View {
         .onOpenURL(perform: open)
         .sheet(isPresented: $settings) { SettingsView() }
         .sheet(isPresented: $typing) { TypeUsageView { session.start(yearly: $0.yearlyKWh, note: $0.note) } }
+        .alert("Bulk bills", isPresented: .init(get: { session.bulkMessage != nil }, set: { if !$0 { session.bulkMessage = nil } })) { Button("OK") {} } message: { Text(session.bulkMessage ?? "") }
         .alert("Could not read the bill", isPresented: .init(get: { problem != nil }, set: { if !$0 { problem = nil } })) { Button("OK") {} } message: { Text(problem ?? "") }
         .task { await demo() }
     }
@@ -249,5 +317,26 @@ enum SampleBill {
         }
         guard let cg = image.cgImage else { throw BillReaderError.unreadable }
         return cg
+    }
+}
+
+/// Shows where you are in a bulk set, with a way to skip a bill or stop.
+struct BulkBar: View {
+    var session: Session
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "square.stack.3d.up.fill").foregroundStyle(Theme.green).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Bill \(session.bulkPosition) of \(session.bulkTotal)").font(.subheadline.bold())
+                if let f = session.currentFile { Text(f).font(.caption).foregroundStyle(Theme.soft).lineLimit(1) }
+            }
+            Spacer()
+            Menu {
+                if !session.queue.isEmpty { Button("Skip this bill") { session.next() } }
+                Button("Stop bulk", role: .destructive) { session.stopBulk() }
+            } label: { Text(session.queue.isEmpty ? "Last bill" : "\(session.queue.count) left").font(.subheadline).padding(.horizontal, 10).padding(.vertical, 6).background(Theme.card, in: .capsule) }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 8)
+        .background(.ultraThinMaterial)
     }
 }
