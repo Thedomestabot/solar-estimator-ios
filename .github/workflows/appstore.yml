@@ -44,6 +44,12 @@ jobs:
           chmod 600 ~/private_keys/AuthKey_$KEY.p8
           echo "Key body is ${#body} characters (about 200 expected)"
           openssl pkey -in ~/private_keys/AuthKey_$KEY.p8 -noout && echo "Key reads fine" || { echo "::error::The ASC_KEY_P8 secret is not a valid key. Paste the whole .p8 file again."; exit 1; }
+      - name: Use Xcode 26 (Apple requires the iOS 26 SDK for uploads)
+        run: |
+          ls -d /Applications/Xcode*.app
+          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          [ -n "$X" ] || { echo "::error::No Xcode 26 on this runner"; exit 1; }
+          sudo xcode-select -s "$X/Contents/Developer" && xcodebuild -version
       - name: Generate project
         run: brew install xcodegen && xcodegen generate
       - name: Archive (signed by Apple's cloud signing)
