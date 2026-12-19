@@ -38,8 +38,12 @@ jobs:
           KEY: ${{ secrets.ASC_KEY_ID }}
         run: |
           mkdir -p ~/private_keys
-          printf '%s\n' "$P8" > ~/private_keys/AuthKey_$KEY.p8
+          # Rebuild a clean PEM whatever way it was pasted (Windows line ends, one line, or no header lines)
+          body=$(printf '%s' "$P8" | tr -d '\r' | sed -e 's/-----BEGIN PRIVATE KEY-----//' -e 's/-----END PRIVATE KEY-----//' | tr -d ' \n\t')
+          { echo "-----BEGIN PRIVATE KEY-----"; echo "$body" | fold -w 64; echo "-----END PRIVATE KEY-----"; } > ~/private_keys/AuthKey_$KEY.p8
           chmod 600 ~/private_keys/AuthKey_$KEY.p8
+          echo "Key body is ${#body} characters (about 200 expected)"
+          openssl pkey -in ~/private_keys/AuthKey_$KEY.p8 -noout && echo "Key reads fine" || { echo "::error::The ASC_KEY_P8 secret is not a valid key. Paste the whole .p8 file again."; exit 1; }
       - name: Generate project
         run: brew install xcodegen && xcodegen generate
       - name: Archive (signed by Apple's cloud signing)
