@@ -26,7 +26,13 @@ enum Screen: Hashable { case check, system, pricing }
         path = [.system]
     }
     // Bulk: bills waiting their turn, worked one after another
-    struct QueuedBill { var name: String; var data: Data }
+    struct QueuedBill { var name: String; var data: Data; var reading: BillReading? = nil; var pdf: Data? = nil }
+    /// Bills picked for a bulk run but not started yet; kept while you go folder to folder.
+    var staged: [StagedBill] = []
+    var showingBulk = false
+    var lastFolder: URL? = UserDefaults.standard.url(forKey: "bulkFolder") {
+        didSet { UserDefaults.standard.set(lastFolder, forKey: "bulkFolder") }
+    }
     var queue: [QueuedBill] = []
     var bulkTotal = 0
     var bulkSkipped: [String] = []
@@ -55,6 +61,7 @@ enum Screen: Hashable { case check, system, pricing }
         }
         let bill = queue.removeFirst()
         currentFile = bill.name
+        if let r = bill.reading { start(r, bill: bill.pdf); return }
         loading = true
         Task {
             let result = await Task.detached(priority: .userInitiated) { Result { try Session.read(bill.data) } }.value
@@ -105,8 +112,9 @@ struct HomeView: View {
                             Button("Files") { choosingFile = true }.buttonStyle(QuietButton())
                             Button("Type usage") { typing = true }.buttonStyle(QuietButton())
                         }
-                        Text("Bulk: in Files, tap Select and pick several bills. Each one opens after you save the last.")
-                            .font(.footnote).foregroundStyle(Theme.soft).multilineTextAlignment(.center)
+                        Button { session.showingBulk = true } label: {
+                            Label(session.staged.isEmpty ? "Bulk bills" : "Bulk bills (\(session.staged.count) picked)", systemImage: "square.stack.3d.up")
+                        }.buttonStyle(QuietButton())
                     }
                     .padding(.vertical, 8)
                     .listRowBackground(Theme.card)
@@ -158,14 +166,9 @@ struct HomeView: View {
         .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.pdf, .image], allowsMultipleSelection: true) { result in
             guard case .success(let urls) = result, !urls.isEmpty else { return }
             if urls.count == 1 { open(urls[0]); return }
-            // Several bills: work through them one by one
-            let bills = urls.compactMap { url -> Session.QueuedBill? in
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                return (try? Data(contentsOf: url)).map { Session.QueuedBill(name: url.deletingPathExtension().lastPathComponent, data: $0) }
-            }
-            guard !bills.isEmpty else { problem = "Those files could not be opened."; return }
-            session.startBulk(bills)
+            // Several bills: collect them first, so more can be added from other folders
+            session.addToBulk(urls, saved: quotes)
+            session.showingBulk = true
         }
         .onChange(of: photos) { _, items in
             guard !items.isEmpty else { return }
@@ -179,6 +182,7 @@ struct HomeView: View {
         }
         .onOpenURL(perform: open)
         .sheet(isPresented: $settings) { SettingsView() }
+        .sheet(isPresented: $session.showingBulk) { BulkView(session: session, saved: quotes) }
         .sheet(isPresented: $typing) { TypeUsageView { session.start(yearly: $0.yearlyKWh, note: $0.note) } }
         .alert("Bulk bills", isPresented: .init(get: { session.bulkMessage != nil }, set: { if !$0 { session.bulkMessage = nil } })) { Button("OK") {} } message: { Text(session.bulkMessage ?? "") }
         .alert("Could not read the bill", isPresented: .init(get: { problem != nil }, set: { if !$0 { problem = nil } })) { Button("OK") {} } message: { Text(problem ?? "") }

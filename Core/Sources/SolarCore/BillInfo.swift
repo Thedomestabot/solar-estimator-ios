@@ -64,6 +64,24 @@ public struct BillInfo: Codable, Equatable, Sendable {
         return found.first { $0.contains(",") } ?? found.first
     }
 
+    /// Address boiled down for spotting duplicates: street number, street name and ZIP, with "Street"/"St", punctuation and case ignored.
+    public static func addressKey(_ address: String) -> String {
+        let words = address.uppercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
+        guard let number = words.first(where: { $0.first?.isNumber == true }) else { return "" }
+        let short = ["STREET": "ST", "AVENUE": "AVE", "AV": "AVE", "DRIVE": "DR", "ROAD": "RD", "BOULEVARD": "BLVD", "LANE": "LN", "COURT": "CT",
+                     "PLACE": "PL", "CIRCLE": "CIR", "TERRACE": "TER", "PARKWAY": "PKWY", "HIGHWAY": "HWY", "WAY": "WY", "NORTH": "N", "SOUTH": "S", "EAST": "E", "WEST": "W"]
+        guard let start = words.firstIndex(of: number) else { return "" }
+        var street: [String] = []
+        for w in words[(start + 1)...] {
+            let x = short[w] ?? w
+            street.append(x)
+            if short.values.contains(x) && !["N", "S", "E", "W"].contains(x) { break }
+            if street.count >= 5 { break }
+        }
+        let zip = words.last { $0.count == 5 && $0.allSatisfy(\.isNumber) } ?? ""
+        return ([number] + street + [zip]).joined(separator: " ")
+    }
+
     static func title(_ s: String) -> String {
         s.lowercased().split(separator: " ").map { w in w.count <= 2 && w.allSatisfy(\.isLetter) && ["ne", "nw", "se", "sw"].contains(String(w)) ? w.uppercased() : w.prefix(1).uppercased() + w.dropFirst() }.joined(separator: " ")
     }

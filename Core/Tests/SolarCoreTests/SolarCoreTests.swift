@@ -260,6 +260,17 @@ final class BillReaderTests: XCTestCase {
     }
 }
 
+final class AddressTests: XCTestCase {
+    func testDuplicateAddresses() {
+        let a = BillInfo.addressKey("100 Main Street, Anytown, CA 90000")
+        XCTAssertEqual(a, BillInfo.addressKey("100 MAIN ST ANYTOWN CA 90000"))
+        XCTAssertEqual(a, BillInfo.addressKey("100 main st., Anytown CA 90000-1234"))
+        XCTAssertNotEqual(a, BillInfo.addressKey("102 Main St, Anytown, CA 90000"))
+        XCTAssertNotEqual(a, BillInfo.addressKey("100 Main St, Othertown, CA 90001"))
+        XCTAssertEqual(BillInfo.addressKey(""), "")
+    }
+}
+
 final class RoofPlaneTests: XCTestCase {
     func fixture(_ name: String) -> URL { Bundle.module.url(forResource: "Fixtures", withExtension: nil)!.appendingPathComponent(name) }
 
